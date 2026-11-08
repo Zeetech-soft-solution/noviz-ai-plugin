@@ -10,7 +10,11 @@ import json
 
 import frappe
 
-SUPPORTED_KINDS = {"get_list", "get_doc", "create_doc", "update_doc", "reply_communication", "send_communication", "mark_notification_read", "run_report", "list_inbox_emails", "send_reply_email", "aggregate", "get_actions", "run_action", "my_work", "grouped_rows", "get_activity", "get_attachment", "add_comment", "attach_file"}
+SUPPORTED_KINDS = {"get_list", "get_doc", "create_doc", "update_doc", "reply_communication", "send_communication", "mark_notification_read", "run_report", "list_inbox_emails", "send_reply_email", "aggregate", "get_actions", "run_action", "my_work", "grouped_rows", "get_activity", "get_attachment", "add_comment", "attach_file", "batch"}
+# batch (relay agents, decision 005): several reads in one round trip, each run
+# as the same user; every read gets its own result or its own error, in order.
+BATCHABLE_KINDS = {"get_list", "get_doc", "aggregate", "grouped_rows", "run_report", "get_actions", "get_activity", "list_inbox_emails"}
+MAX_BATCH = 10
 
 
 def _json_safe(value):
@@ -54,10 +58,25 @@ def _normalize_report_result(message: dict):
 	return rows
 
 
+def _batch_item(item):
+	"""One read of a batch: its result, or its own error (one failed read never fails the others). Never a write."""
+	if not isinstance(item, dict) or item.get("kind") not in BATCHABLE_KINDS:
+		return {"error": "Only reads can run in a batch."}
+	try:
+		return execute_call_spec(item)
+	except frappe.PermissionError:
+		return {"error": "You do not have permission to read this."}
+	except Exception as e:
+		return {"error": str(e) or e.__class__.__name__}
+
+
 def execute_call_spec(spec: dict):
 	kind = spec.get("kind")
 	if kind not in SUPPORTED_KINDS:
 		frappe.throw(f'Noviz AI: this plugin does not know how to execute call kind "{kind}" (only {sorted(SUPPORTED_KINDS)} are supported).')
+
+	if kind == "batch":
+		return {"results": [_batch_item(item) for item in (spec.get("requests") or [])[:MAX_BATCH]]}
 
 	if kind == "my_work":
 		from noviz_ai import my_work
