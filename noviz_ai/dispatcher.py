@@ -10,7 +10,7 @@ import json
 
 import frappe
 
-SUPPORTED_KINDS = {"get_list", "get_doc", "create_doc", "update_doc", "reply_communication", "send_communication", "mark_notification_read", "run_report", "list_inbox_emails", "send_reply_email", "aggregate", "get_actions", "run_action", "my_work", "grouped_rows"}
+SUPPORTED_KINDS = {"get_list", "get_doc", "create_doc", "update_doc", "reply_communication", "send_communication", "mark_notification_read", "run_report", "list_inbox_emails", "send_reply_email", "aggregate", "get_actions", "run_action", "my_work", "grouped_rows", "get_activity", "get_attachment", "add_comment", "attach_file"}
 
 
 def _json_safe(value):
@@ -63,6 +63,12 @@ def execute_call_spec(spec: dict):
 		from noviz_ai import my_work
 
 		return _json_safe(my_work.get_my_work(spec))
+
+	if kind in ("get_activity", "get_attachment", "add_comment", "attach_file"):
+		# A document's activity and attachments, and adding to it (document_activity.py).
+		from noviz_ai import document_activity
+
+		return _json_safe(getattr(document_activity, kind)(spec))
 
 	if kind in ("get_actions", "run_action"):
 		from noviz_ai import document_actions
