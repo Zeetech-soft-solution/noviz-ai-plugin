@@ -66,7 +66,12 @@ PAUSED_TURN_TTL_SECONDS = 600
 # ERPNext's own counts, in one read (my_work.py, call kind "my_work").
 # "grouped_rows": rows grouped and summed by ERPNext for the standard
 # analyses (aggregate.py run_grouped_rows, call kind "grouped_rows").
-CAPABILITIES = ["native_aggregate", "document_actions", "my_work", "grouped_rows"]
+# "document_activity": a document's comments, activity and files read as
+# its form shows them; "document_comment" and "document_attach": adding a
+# comment, and attaching a file sent with the chat's + button
+# (document_activity.py, call kinds get_activity, get_attachment,
+# add_comment, attach_file).
+CAPABILITIES = ["native_aggregate", "document_actions", "my_work", "grouped_rows", "document_activity", "document_comment", "document_attach"]
 
 def _settings():
 	# 2026-08-21: the standalone "Enabled" checkbox was removed - a real
@@ -541,6 +546,12 @@ def scan_image(note: str = None, previous_turn_id: str = None, can_continue=None
 
 	image_bytes = upload.read()
 	mimetype = upload.content_type or "image/jpeg"
+	# Kept here for attaching to a document if the note asks (document.attach_file):
+	# the relay gets its token and name only.
+	from noviz_ai.document_activity import hold_file
+
+	file_name = (upload.filename or "attachment").replace("/", "").replace("\\", "")[:120]
+	held_token = hold_file(image_bytes, file_name)
 
 	with _relay_session() as session:
 		try:
@@ -552,6 +563,8 @@ def scan_image(note: str = None, previous_turn_id: str = None, can_continue=None
 					"frappe_roles": frappe.as_json(frappe.get_roles(frappe.session.user)),
 					"previous_turn_id": previous_turn_id or "",
 					"note": note or "",
+					"held_file": held_token,
+					"held_file_name": file_name,
 					"capabilities": frappe.as_json(CAPABILITIES),
 					# The company selected in the chat (see _working_company).
 					# The relay also uses it to tell "we're the recipient, not
