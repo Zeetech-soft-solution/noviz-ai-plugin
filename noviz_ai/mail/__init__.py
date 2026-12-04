@@ -16,8 +16,8 @@ company's, else ERPNext's default outgoing Email Account, else the Settings
 mailbox. An email about a document is filed on that document's timeline
 (a Communication linked to it), as ERPNext files its own.
 
-Call kinds (dispatcher.py): email_setup, email_recipients, email_send,
-email_list. Everything runs as frappe.session.user; nothing returns a secret.
+Call kinds (dispatcher.py): email_setup, email_rules, email_recipients,
+email_send, email_list. Everything runs as frappe.session.user; nothing returns a secret.
 """
 
 import frappe
@@ -309,3 +309,30 @@ def email_list(spec):
 
 		return {"mailbox": _settings_mailbox(), "emails": fetch_recent_emails(limit=limit)}
 	return {"mailbox": None, "emails": [], "note": _("No mailbox is set up to read.")}
+
+
+# ── which documents are emailed, and when ───────────────────────────────────
+
+
+RULE = "Noviz AI Email Rule"
+
+
+def email_rules(spec=None):
+	"""The company's email rules (Noviz AI Email Rule) and ERPNext's own Notifications that email,
+	optionally for one DocType: what the agent may email about, when, and whom it usually goes to."""
+	doctype = (spec or {}).get("doctype")
+	filters = {"enabled": 1, **({"document_type": doctype} if doctype else {})}
+	rules = []
+	if frappe.db.exists("DocType", RULE):
+		rules = frappe.get_list(
+			RULE, filters=filters,
+			fields=["name", "document_type", "event", "workflow_state", "date_field", "days", "condition", "purpose", "recipient_hint", "attach_print", "print_format", "mailbox"],
+			order_by="document_type asc", limit_page_length=MAX_LIST,
+		)
+	notifications = []
+	try:
+		n_filters = {"enabled": 1, "channel": "Email", **({"document_type": doctype} if doctype else {})}
+		notifications = frappe.get_list("Notification", filters=n_filters, fields=["name", "document_type", "event", "subject"], limit_page_length=MAX_LIST)
+	except frappe.PermissionError:
+		notifications = None
+	return {"rules": rules, "erpnext_notifications": notifications}

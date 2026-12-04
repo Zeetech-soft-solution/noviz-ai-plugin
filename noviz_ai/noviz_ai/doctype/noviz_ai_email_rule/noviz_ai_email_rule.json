@@ -1,0 +1,153 @@
+{
+ "actions": [],
+ "autoname": "hash",
+ "creation": "2026-12-04 23:30:00.000000",
+ "description": "Which documents the Noviz AI agent emails, and when. The agent writes each email from the rule and the document, chooses the recipient from the document, and sends only after a person says yes.",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "enabled",
+  "document_type",
+  "event",
+  "workflow_state",
+  "date_field",
+  "days",
+  "column_break_when",
+  "condition",
+  "mailbox",
+  "email_section",
+  "purpose",
+  "recipient_hint",
+  "column_break_email",
+  "attach_print",
+  "print_format"
+ ],
+ "fields": [
+  {
+   "fieldname": "enabled",
+   "fieldtype": "Check",
+   "label": "Enabled",
+   "default": "1",
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "document_type",
+   "fieldtype": "Link",
+   "label": "DocType",
+   "options": "DocType",
+   "reqd": 1,
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "event",
+   "fieldtype": "Select",
+   "label": "When",
+   "options": "On Request\nNew\nSubmit\nCancel\nWorkflow State\nDays Before\nDays After",
+   "default": "On Request",
+   "reqd": 1,
+   "in_list_view": 1,
+   "description": "On Request: when someone asks the agent. Workflow State: when a document reaches the state of its ERPNext Workflow. Days Before/After: a number of days from a date of the document."
+  },
+  {
+   "fieldname": "workflow_state",
+   "fieldtype": "Data",
+   "label": "Workflow State",
+   "depends_on": "eval:doc.event == 'Workflow State'",
+   "mandatory_depends_on": "eval:doc.event == 'Workflow State'"
+  },
+  {
+   "fieldname": "date_field",
+   "fieldtype": "Data",
+   "label": "Date Field",
+   "depends_on": "eval:['Days Before','Days After'].includes(doc.event)",
+   "mandatory_depends_on": "eval:['Days Before','Days After'].includes(doc.event)",
+   "description": "The document's date field (for example due_date)."
+  },
+  {
+   "fieldname": "days",
+   "fieldtype": "Int",
+   "label": "Days",
+   "depends_on": "eval:['Days Before','Days After'].includes(doc.event)"
+  },
+  {
+   "fieldname": "column_break_when",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "condition",
+   "fieldtype": "Code",
+   "label": "Condition",
+   "options": "PythonExpression",
+   "description": "Optional, as in ERPNext's Notification: for example doc.outstanding_amount > 0"
+  },
+  {
+   "fieldname": "mailbox",
+   "fieldtype": "Link",
+   "label": "Send From",
+   "options": "Noviz AI Mailbox",
+   "description": "Optional: else the sender's own mailbox, the company's, or ERPNext's Email Account."
+  },
+  {
+   "fieldname": "email_section",
+   "fieldtype": "Section Break",
+   "label": "The email"
+  },
+  {
+   "fieldname": "purpose",
+   "fieldtype": "Small Text",
+   "label": "What the email is for",
+   "reqd": 1,
+   "description": "The agent writes the email from this and the document."
+  },
+  {
+   "fieldname": "recipient_hint",
+   "fieldtype": "Small Text",
+   "label": "Usually sent to",
+   "description": "Whom it usually goes to (for example the customer's billing contact). The agent chooses the person from the document and asks before sending."
+  },
+  {
+   "fieldname": "column_break_email",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "attach_print",
+   "fieldtype": "Check",
+   "label": "Attach the document's print (PDF)"
+  },
+  {
+   "fieldname": "print_format",
+   "fieldtype": "Link",
+   "label": "Print Format",
+   "options": "Print Format",
+   "depends_on": "eval:doc.attach_print"
+  }
+ ],
+ "links": [],
+ "modified": "2026-12-04 23:30:00.000000",
+ "modified_by": "Administrator",
+ "module": "Noviz AI",
+ "name": "Noviz AI Email Rule",
+ "naming_rule": "Random",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "create": 1,
+   "delete": 1,
+   "read": 1,
+   "write": 1,
+   "role": "System Manager",
+   "report": 1,
+   "export": 1
+  },
+  {
+   "read": 1,
+   "role": "Noviz AI Agent"
+  }
+ ],
+ "row_format": "Dynamic",
+ "sort_field": "creation",
+ "sort_order": "DESC",
+ "states": [],
+ "title_field": "document_type",
+ "track_changes": 1
+}

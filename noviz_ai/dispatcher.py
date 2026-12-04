@@ -10,10 +10,10 @@ import json
 
 import frappe
 
-SUPPORTED_KINDS = {"get_list", "get_doc", "create_doc", "update_doc", "reply_communication", "send_communication", "mark_notification_read", "run_report", "list_inbox_emails", "send_reply_email", "aggregate", "get_actions", "run_action", "my_work", "grouped_rows", "get_activity", "get_attachment", "add_comment", "attach_file", "batch", "email_setup", "email_recipients", "email_send", "email_list"}
+SUPPORTED_KINDS = {"get_list", "get_doc", "create_doc", "update_doc", "reply_communication", "send_communication", "mark_notification_read", "run_report", "list_inbox_emails", "send_reply_email", "aggregate", "get_actions", "run_action", "my_work", "grouped_rows", "get_activity", "get_attachment", "add_comment", "attach_file", "batch", "email_setup", "email_rules", "email_recipients", "email_send", "email_list"}
 # batch (relay agents, decision 005): several reads in one round trip, each run
 # as the same user; every read gets its own result or its own error, in order.
-BATCHABLE_KINDS = {"get_list", "get_doc", "aggregate", "grouped_rows", "run_report", "get_actions", "get_activity", "list_inbox_emails", "email_setup", "email_recipients", "email_list"}
+BATCHABLE_KINDS = {"get_list", "get_doc", "aggregate", "grouped_rows", "run_report", "get_actions", "get_activity", "list_inbox_emails", "email_setup", "email_rules", "email_recipients", "email_list"}
 MAX_BATCH = 10
 
 
@@ -78,7 +78,7 @@ def execute_call_spec(spec: dict):
 	if kind == "batch":
 		return {"results": [_batch_item(item) for item in (spec.get("requests") or [])[:MAX_BATCH]]}
 
-	if kind in ("email_setup", "email_recipients", "email_send", "email_list"):
+	if kind in ("email_setup", "email_rules", "email_recipients", "email_send", "email_list"):
 		# Email (mail/): the setup, a document's recipients, sending, reading a mailbox.
 		from noviz_ai import mail
 
