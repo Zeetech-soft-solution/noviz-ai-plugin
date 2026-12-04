@@ -2,8 +2,9 @@
 # tasks run on the Noviz AI server, by its admin service. This app gives it two
 # things, nothing else:
 #   - the Background settings, sent to the relay on save (POST /v1/agent/background):
-#     on/off, how often it checks, this endpoint, and the ERPNext login the tasks
-#     run as (an API key and secret; the relay keeps it encrypted);
+#     on/off, how often it checks, this endpoint, and the ERPNext user the tasks
+#     run as; Connect Background Login creates that user's API key and sends it
+#     (the relay keeps it encrypted; nobody types or sees the secret);
 #   - run_call: the "run this call" endpoint. The service sends it the same call
 #     specs the chat sends, signed in with that login, so every read runs through
 #     dispatcher.py with that user's own ERPNext permissions. Two kinds are its own:
@@ -18,46 +19,25 @@ import requests
 
 REQUEST_TIMEOUT_SECONDS = 30
 CALL_METHOD = "/api/method/noviz_ai.background.run_call"
-_FIELDS = ("bg_enabled", "bg_check_minutes", "bg_api_key")
+_FIELDS = ("bg_enabled", "bg_check_minutes", "bg_login_user")
 
 
 def _changed(settings):
 	before = settings.get_doc_before_save()
 	if not before:
 		return bool(settings.bg_enabled)
-	if any(settings.get(f) != before.get(f) for f in _FIELDS):
-		return True
-	# A Password field reads back masked: a new secret is a value other than the mask.
-	return bool(settings.bg_api_secret) and not set(str(settings.bg_api_secret)) <= {"*"}
+	return any(settings.get(f) != before.get(f) for f in _FIELDS)
 
 
-def send_background_settings(settings):
-	"""Settings validate: sends the Background settings to the relay when they changed."""
-	if not _changed(settings):
-		return
+def _post(settings, body):
+	"""Sends the Background settings to the relay; a refusal stops with its own message."""
 	api_key = settings.get_password("api_key", raise_exception=False)
 	if not settings.relay_base_url or not api_key:
 		frappe.throw("Save the AI Relay Token API Key first, then set up Background Tasks.")
-	body = {
-		"enabled": bool(settings.bg_enabled),
-		"check_minutes": int(settings.bg_check_minutes or 2),
-		"call_url": frappe.utils.get_url(CALL_METHOD),
-		"admin_user": frappe.session.user,
-	}
-	login_key = (settings.bg_api_key or "").strip()
-	if login_key:
-		user = frappe.db.get_value("User", {"api_key": login_key, "enabled": 1}, "name")
-		if not user:
-			frappe.throw("Background Login API Key: no enabled ERPNext user has this API key.")
-		body["erp_user"] = user
-		# A newly typed secret is sent; a masked one is already kept by the relay.
-		secret = str(settings.bg_api_secret or "")
-		if secret and not set(secret) <= {"*"}:
-			body["auth"] = f"token {login_key}:{secret}"
 	try:
 		response = requests.post(
 			f"{settings.relay_base_url.rstrip('/')}/v1/agent/background",
-			json=body,
+			json={**body, "admin_user": frappe.session.user},
 			headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
 			timeout=REQUEST_TIMEOUT_SECONDS,
 		)
@@ -69,6 +49,51 @@ def send_background_settings(settings):
 		except ValueError:
 			message = None
 		frappe.throw(message or f"Background Tasks could not be saved (Noviz AI answered {response.status_code}).")
+
+
+def _body(settings):
+	return {
+		"enabled": bool(settings.bg_enabled),
+		"check_minutes": int(settings.bg_check_minutes or 2),
+		"call_url": frappe.utils.get_url(CALL_METHOD),
+		"erp_user": settings.bg_login_user or None,
+	}
+
+
+def send_background_settings(settings):
+	"""Settings validate: sends the Background settings to the relay when they changed.
+	A new login user is not connected until Connect Background Login."""
+	if not _changed(settings):
+		return
+	before = settings.get_doc_before_save()
+	if before and settings.bg_login_user != before.get("bg_login_user"):
+		settings.bg_login_connected = 0
+	if settings.bg_enabled and not settings.bg_login_connected:
+		# Switched on before a login is connected: kept off on the relay until Connect.
+		_post(settings, {**_body(settings), "enabled": False})
+		return
+	_post(settings, _body(settings))
+
+
+@frappe.whitelist(methods=["POST"])
+def connect_login():
+	"""Creates the Background Login User's API key (ERPNext's own generate_keys)
+	and sends the login to Noviz AI. The secret goes only to Noviz AI, never to
+	the browser."""
+	frappe.only_for("System Manager")
+	settings = frappe.get_single("Noviz AI Settings")
+	if not settings.bg_login_user:
+		frappe.throw("Choose the Background Login User first.")
+	from frappe.core.doctype.user.user import generate_keys
+
+	keys = generate_keys(settings.bg_login_user) or {}
+	api_key = keys.get("api_key") or frappe.db.get_value("User", settings.bg_login_user, "api_key")
+	secret = keys.get("api_secret")
+	if not api_key or not secret:
+		frappe.throw("ERPNext did not create an API key for this user.")
+	_post(settings, {**_body(settings), "auth": f"token {api_key}:{secret}"})
+	settings.db_set("bg_login_connected", 1)
+	return {"message": f"Background login connected: tasks run as {settings.bg_login_user}."}
 
 
 @frappe.whitelist(methods=["POST"])
