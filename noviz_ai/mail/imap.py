@@ -49,6 +49,7 @@ def fetch_messages(account, limit=10):
 					"sender_name": sender_name or sender,
 					"date": msg.get("Date"),
 					"message_id": msg.get("Message-ID"),
+					"in_reply_to": msg.get("In-Reply-To") or msg.get("References"),
 					"body": _plain_text_body(msg).strip()[:MAX_BODY],
 				}
 			)
