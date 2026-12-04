@@ -9,6 +9,12 @@
   "relay_base_url",
   "api_key",
   "user_email",
+  "background_section",
+  "bg_enabled",
+  "bg_check_minutes",
+  "bg_column_break",
+  "bg_api_key",
+  "bg_api_secret",
   "users_section",
   "chat_users",
   "email_section",
@@ -45,6 +51,41 @@
    "fieldtype": "Data",
    "label": "User Email",
    "options": "Email"
+  },
+  {
+   "fieldname": "background_section",
+   "fieldtype": "Section Break",
+   "label": "Background Tasks",
+   "collapsible": 1,
+   "description": "Scheduled and notification-triggered tasks run on the Noviz AI server with this login. Only Noviz AI admins create tasks, in the chat."
+  },
+  {
+   "fieldname": "bg_enabled",
+   "fieldtype": "Check",
+   "label": "Run Background Tasks",
+   "default": "0"
+  },
+  {
+   "fieldname": "bg_check_minutes",
+   "fieldtype": "Int",
+   "label": "Check Every (Minutes)",
+   "default": "2",
+   "non_negative": 1
+  },
+  {
+   "fieldname": "bg_column_break",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "bg_api_key",
+   "fieldtype": "Data",
+   "label": "Background Login API Key",
+   "description": "API key of the ERPNext user the background tasks run as (User > API Access > Generate Keys). Its roles decide what the tasks may read."
+  },
+  {
+   "fieldname": "bg_api_secret",
+   "fieldtype": "Password",
+   "label": "Background Login API Secret"
   },
   {
    "fieldname": "users_section",

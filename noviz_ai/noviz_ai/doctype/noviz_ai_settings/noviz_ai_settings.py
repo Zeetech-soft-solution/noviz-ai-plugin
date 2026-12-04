@@ -14,6 +14,12 @@ class NovizAISettings(Document):
 
 		send_chat_users(self)
 
+		# Background tasks: the settings go to the relay before they are saved
+		# here, so a refused login is never kept. See background.py.
+		from noviz_ai.background import send_background_settings
+
+		send_background_settings(self)
+
 	def on_update(self):
 		# Each listed user gets the Noviz AI Agent role; one taken off the list
 		# loses it.

@@ -75,6 +75,15 @@ PAUSED_TURN_TTL_SECONDS = 600
 # "batch": several reads in one round trip (dispatcher.py, call kind "batch"):
 # the deep agent's plan pulls and agents working side by side.
 CAPABILITIES = ["native_aggregate", "document_actions", "my_work", "grouped_rows", "document_activity", "document_comment", "document_attach", "batch", "email"]
+# "tasks_admin": the user is a Noviz AI admin (may edit Noviz AI Settings), so
+# the chat offers them the background task tools. Sent only for an admin.
+TASKS_ADMIN_CAPABILITY = "tasks_admin"
+
+
+def capabilities_for(user=None):
+	"""The call kinds this app runs, and whether this user is a Noviz AI admin."""
+	admin = frappe.has_permission("Noviz AI Settings", "write", user=user or frappe.session.user)
+	return CAPABILITIES + ([TASKS_ADMIN_CAPABILITY] if admin else [])
 
 def _settings():
 	# 2026-08-21: the standalone "Enabled" checkbox was removed - a real
@@ -460,7 +469,7 @@ def send_message(prompt: str, previous_turn_id: str = None, can_continue=None, c
 				# never widens or narrows that.
 				"frappe_user": frappe.session.user,
 				"frappe_roles": frappe.get_roles(frappe.session.user),
-				"capabilities": CAPABILITIES,
+				"capabilities": capabilities_for(),
 				# The company selected in the chat (see _working_company): the
 				# relay makes every call of this question for it.
 				"company_name": _working_company(company),
@@ -503,7 +512,7 @@ def next_page(tool: str, args: str, can_continue=None, company: str = None):
 				"args": json.loads(args) if args else {},
 				"frappe_user": frappe.session.user,
 				"frappe_roles": frappe.get_roles(frappe.session.user),
-				"capabilities": CAPABILITIES,
+				"capabilities": capabilities_for(),
 				# The next page is of the company the chat is in, as its first page was.
 				"company_name": _working_company(company),
 			},
@@ -568,7 +577,7 @@ def scan_image(note: str = None, previous_turn_id: str = None, can_continue=None
 					"note": note or "",
 					"held_file": held_token,
 					"held_file_name": file_name,
-					"capabilities": frappe.as_json(CAPABILITIES),
+					"capabilities": frappe.as_json(capabilities_for()),
 					# The company selected in the chat (see _working_company).
 					# The relay also uses it to tell "we're the recipient, not
 					# the customer/supplier" apart — see relay.routes.ts's own
