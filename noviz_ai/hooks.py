@@ -268,3 +268,11 @@ after_migrate = "noviz_ai.install.after_migrate"
 # List of apps whose translatable strings should be excluded from this app's translations.
 # ignore_translatable_strings_from = []
 
+
+# A person sees and manages only their own Noviz AI Mailbox; the admin every one.
+permission_query_conditions = {
+	"Noviz AI Mailbox": "noviz_ai.noviz_ai.doctype.noviz_ai_mailbox.noviz_ai_mailbox.get_permission_query_conditions",
+}
+has_permission = {
+	"Noviz AI Mailbox": "noviz_ai.noviz_ai.doctype.noviz_ai_mailbox.noviz_ai_mailbox.has_permission",
+}
