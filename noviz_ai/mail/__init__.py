@@ -196,7 +196,36 @@ def email_recipients(spec):
 		if key and key not in seen:
 			seen.add(key)
 			recipients.append(r)
-	return {"doctype": doctype, "name": name, "title": doc.get_title(), "recipients": recipients}
+	# The document's email thread, newest first: who wrote, to whom, and what (a reply may name
+	# someone else to send to; the agent reads it and decides).
+	return {"doctype": doctype, "name": name, "title": doc.get_title(), "recipients": recipients, "thread": _thread(doctype, name)}
+
+
+THREAD_LIMIT = 10
+THREAD_TEXT = 600
+
+
+def _thread(doctype, name):
+	rows = frappe.get_list(
+		"Communication",
+		filters={"reference_doctype": doctype, "reference_name": name, "communication_medium": "Email"},
+		fields=["name", "sent_or_received", "sender", "recipients", "cc", "subject", "content", "communication_date"],
+		order_by="communication_date desc",
+		limit_page_length=THREAD_LIMIT,
+	)
+	return [
+		{
+			"direction": r.sent_or_received,
+			"from": r.sender,
+			"to": r.recipients,
+			"cc": r.cc,
+			"subject": r.subject,
+			"date": r.communication_date,
+			"text": " ".join(strip_html(r.content or "").split())[:THREAD_TEXT],
+			"communication": r.name,
+		}
+		for r in rows
+	]
 
 
 # ── sending ──────────────────────────────────────────────────────────────────
@@ -303,7 +332,7 @@ def email_list(spec):
 		from noviz_ai.mail import graph, imap
 
 		messages = graph.latest_messages(box, limit) if box.transport == "Graph" else imap.fetch_messages(box, limit)
-		return {"mailbox": _describe_mailbox(box), "emails": messages}
+		return {"mailbox": _describe_mailbox(box), "emails": [_with_document(m) for m in messages]}
 	if (_settings_mailbox() or {}).get("reads"):
 		from noviz_ai.email_reader import fetch_recent_emails
 
@@ -336,3 +365,14 @@ def email_rules(spec=None):
 	except frappe.PermissionError:
 		notifications = None
 	return {"rules": rules, "erpnext_notifications": notifications}
+
+
+def _with_document(message):
+	"""A received email with the document it answers: the sent email it replies to (In-Reply-To,
+	the Message-ID kept on the Communication when it was sent) names the document."""
+	reply_to = (message.get("in_reply_to") or "").strip().split()[0:1]
+	if reply_to:
+		ref = frappe.db.get_value("Communication", {"message_id": reply_to[0].strip("<>")}, ["reference_doctype", "reference_name"], as_dict=True)
+		if ref and ref.reference_doctype:
+			message["document"] = {"doctype": ref.reference_doctype, "name": ref.reference_name}
+	return message

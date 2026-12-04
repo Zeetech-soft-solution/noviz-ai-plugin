@@ -243,6 +243,7 @@ def latest_messages(account, limit=10, folder="inbox"):
 			"sender": fields["sender"],
 			"date": fields["communication_date"],
 			"message_id": fields["message_id"],
+			"in_reply_to": fields["in_reply_to"],
 			"body": fields["text_content"],
 		})
 	return out
