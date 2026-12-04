@@ -71,9 +71,10 @@ PAUSED_TURN_TTL_SECONDS = 600
 # comment, and attaching a file sent with the chat's + button
 # (document_activity.py, call kinds get_activity, get_attachment,
 # add_comment, attach_file).
+# "email": the email agent's calls (mail/: setup, a document's recipients, send, read).
 # "batch": several reads in one round trip (dispatcher.py, call kind "batch"):
 # the deep agent's plan pulls and agents working side by side.
-CAPABILITIES = ["native_aggregate", "document_actions", "my_work", "grouped_rows", "document_activity", "document_comment", "document_attach", "batch"]
+CAPABILITIES = ["native_aggregate", "document_actions", "my_work", "grouped_rows", "document_activity", "document_comment", "document_attach", "batch", "email"]
 
 def _settings():
 	# 2026-08-21: the standalone "Enabled" checkbox was removed - a real

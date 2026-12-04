@@ -1,0 +1,284 @@
+{
+ "actions": [],
+ "allow_rename": 1,
+ "autoname": "field:mailbox_name",
+ "creation": "2026-12-04 23:00:00.000000",
+ "description": "A mailbox the Noviz AI agent reads and sends from, by Microsoft Graph or IMAP/SMTP, signed in with OAuth or an app password. ERPNext's own Email Accounts stay as they are.",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "mailbox_name",
+  "email_id",
+  "user",
+  "column_break_head",
+  "provider",
+  "transport",
+  "enabled",
+  "use_for_sending",
+  "folder",
+  "connection_section",
+  "imap_host",
+  "imap_port",
+  "use_ssl",
+  "column_break_conn",
+  "smtp_host",
+  "smtp_port",
+  "use_starttls",
+  "auth_section",
+  "auth_method",
+  "password",
+  "column_break_auth",
+  "connected",
+  "oauth_section",
+  "client_id",
+  "tenant",
+  "column_break_oauth",
+  "client_secret",
+  "token_section",
+  "refresh_token",
+  "access_token",
+  "column_break_token",
+  "token_expiry",
+  "state_section",
+  "last_error"
+ ],
+ "fields": [
+  {
+   "fieldname": "mailbox_name",
+   "fieldtype": "Data",
+   "label": "Mailbox Name",
+   "reqd": 1,
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "email_id",
+   "fieldtype": "Data",
+   "label": "Email Address",
+   "options": "Email",
+   "reqd": 1,
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "user",
+   "fieldtype": "Link",
+   "label": "Owner (person)",
+   "options": "User",
+   "description": "Leave empty for the company's mailbox. A person's own mailbox is used for what they send."
+  },
+  {
+   "fieldname": "column_break_head",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "provider",
+   "fieldtype": "Select",
+   "label": "Provider",
+   "options": "Gmail\nMicrosoft 365\nOther",
+   "default": "Microsoft 365",
+   "reqd": 1,
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "transport",
+   "fieldtype": "Select",
+   "label": "Transport",
+   "options": "Graph\nIMAP",
+   "description": "Microsoft 365: Graph (Microsoft's mail API). Gmail and others: IMAP to read, SMTP to send."
+  },
+  {
+   "fieldname": "enabled",
+   "fieldtype": "Check",
+   "label": "Enabled",
+   "default": "1"
+  },
+  {
+   "fieldname": "use_for_sending",
+   "fieldtype": "Check",
+   "label": "Send from this mailbox",
+   "default": "0"
+  },
+  {
+   "fieldname": "folder",
+   "fieldtype": "Data",
+   "label": "Folder",
+   "default": "INBOX"
+  },
+  {
+   "fieldname": "connection_section",
+   "fieldtype": "Section Break",
+   "label": "Server",
+   "depends_on": "eval:doc.transport == 'IMAP'"
+  },
+  {
+   "fieldname": "imap_host",
+   "fieldtype": "Data",
+   "label": "IMAP Host"
+  },
+  {
+   "fieldname": "imap_port",
+   "fieldtype": "Int",
+   "label": "IMAP Port",
+   "default": "993"
+  },
+  {
+   "fieldname": "use_ssl",
+   "fieldtype": "Check",
+   "label": "IMAP over SSL",
+   "default": "1"
+  },
+  {
+   "fieldname": "column_break_conn",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "smtp_host",
+   "fieldtype": "Data",
+   "label": "SMTP Host"
+  },
+  {
+   "fieldname": "smtp_port",
+   "fieldtype": "Int",
+   "label": "SMTP Port",
+   "default": "587"
+  },
+  {
+   "fieldname": "use_starttls",
+   "fieldtype": "Check",
+   "label": "SMTP STARTTLS",
+   "default": "1"
+  },
+  {
+   "fieldname": "auth_section",
+   "fieldtype": "Section Break",
+   "label": "Sign-in"
+  },
+  {
+   "fieldname": "auth_method",
+   "fieldtype": "Select",
+   "label": "Sign-in Method",
+   "options": "OAuth2\nApp Password",
+   "default": "OAuth2"
+  },
+  {
+   "fieldname": "password",
+   "fieldtype": "Password",
+   "label": "App Password",
+   "depends_on": "eval:doc.auth_method == 'App Password'"
+  },
+  {
+   "fieldname": "column_break_auth",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "connected",
+   "fieldtype": "Check",
+   "label": "Connected",
+   "read_only": 1,
+   "depends_on": "eval:doc.auth_method == 'OAuth2'"
+  },
+  {
+   "fieldname": "oauth_section",
+   "fieldtype": "Section Break",
+   "label": "OAuth App",
+   "depends_on": "eval:doc.auth_method == 'OAuth2'",
+   "collapsible": 1,
+   "description": "Leave empty to use the Noviz app when this server has one. Otherwise register an app with the provider (Microsoft Entra ID or Google Cloud) and enter it here."
+  },
+  {
+   "fieldname": "client_id",
+   "fieldtype": "Data",
+   "label": "Client ID"
+  },
+  {
+   "fieldname": "tenant",
+   "fieldtype": "Data",
+   "label": "Tenant",
+   "default": "common",
+   "description": "Microsoft 365: your Directory (tenant) ID, or common."
+  },
+  {
+   "fieldname": "column_break_oauth",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "client_secret",
+   "fieldtype": "Password",
+   "label": "Client Secret"
+  },
+  {
+   "fieldname": "token_section",
+   "fieldtype": "Section Break",
+   "label": "Tokens",
+   "depends_on": "eval:doc.auth_method == 'OAuth2'",
+   "collapsible": 1
+  },
+  {
+   "fieldname": "refresh_token",
+   "fieldtype": "Password",
+   "label": "Refresh Token",
+   "read_only": 1
+  },
+  {
+   "fieldname": "access_token",
+   "fieldtype": "Password",
+   "label": "Access Token",
+   "read_only": 1
+  },
+  {
+   "fieldname": "column_break_token",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "token_expiry",
+   "fieldtype": "Datetime",
+   "label": "Token Expiry",
+   "read_only": 1
+  },
+  {
+   "fieldname": "state_section",
+   "fieldtype": "Section Break",
+   "label": "Last result",
+   "collapsible": 1
+  },
+  {
+   "fieldname": "last_error",
+   "fieldtype": "Small Text",
+   "label": "Last Error",
+   "read_only": 1
+  }
+ ],
+ "links": [],
+ "modified": "2026-12-04 23:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "Noviz AI",
+ "name": "Noviz AI Mailbox",
+ "naming_rule": "By fieldname",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "create": 1,
+   "delete": 1,
+   "read": 1,
+   "write": 1,
+   "role": "System Manager",
+   "share": 1,
+   "email": 1,
+   "print": 1,
+   "report": 1,
+   "export": 1
+  },
+  {
+   "create": 1,
+   "delete": 1,
+   "read": 1,
+   "write": 1,
+   "role": "Noviz AI Agent"
+  }
+ ],
+ "row_format": "Dynamic",
+ "sort_field": "creation",
+ "sort_order": "DESC",
+ "states": [],
+ "title_field": "mailbox_name",
+ "track_changes": 1
+}
