@@ -82,7 +82,7 @@ def execute_call_spec(spec: dict):
 		# Email (mail/): the setup, a document's recipients, sending, reading a mailbox.
 		from noviz_ai import mail
 
-		return _json_safe(getattr(mail, kind)(spec))
+		return _json_safe(getattr(mail, kind)({**spec, **(spec.get("values") or {})}))
 
 	if kind == "my_work":
 		from noviz_ai import my_work
