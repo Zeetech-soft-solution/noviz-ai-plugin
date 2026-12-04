@@ -109,7 +109,7 @@ def run_call(spec):
 		return {"user": frappe.session.user, "roles": frappe.get_roles(frappe.session.user), "capabilities": capabilities_for()}
 	if kind == "notifications_since":
 		values = call.get("values") or {}
-		since = frappe.utils.get_datetime(values.get("since")) if values.get("since") else frappe.utils.add_to_date(None, minutes=-5)
+		since = _site_time(values.get("since")) if values.get("since") else frappe.utils.add_to_date(None, minutes=-5)
 		limit = min(int(values.get("limit") or 50), 200)
 		return frappe.get_list(
 			"Notification Log",
@@ -121,3 +121,17 @@ def run_call(spec):
 	from noviz_ai.api import _execute_call_spec_safely
 
 	return _execute_call_spec_safely(call)
+
+
+def _site_time(moment):
+	"""The admin service's moment (UTC, ISO) as this site's own time: ERPNext keeps
+	creation times in the site's time zone (Asia/Kolkata, Asia/Makassar, ...)."""
+	from datetime import datetime, timezone
+
+	from frappe.utils import convert_utc_to_system_timezone
+
+	dt = datetime.fromisoformat(str(moment).replace("Z", "+00:00"))
+	if dt.tzinfo:
+		dt = dt.astimezone(timezone.utc).replace(tzinfo=None)
+	return convert_utc_to_system_timezone(dt).replace(tzinfo=None)
+
