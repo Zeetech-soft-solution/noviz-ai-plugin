@@ -6,8 +6,32 @@ frappe.ui.form.on("Noviz AI Settings", {
 		_widen_policy_columns(frm);
 		_lock_module_policies_rows(frm);
 		_render_policy_documents(frm);
+		_background_login_button(frm);
 	},
 });
+
+// Background tasks: the app creates the chosen user's API key and sends it to
+// Noviz AI itself (noviz_ai/background.py connect_login); nobody types or sees the secret.
+function _background_login_button(frm) {
+	frm.add_custom_button(__("Connect Background Login"), () => {
+		if (frm.is_dirty()) {
+			frappe.msgprint(__("Save the settings first."));
+			return;
+		}
+		if (!frm.doc.bg_login_user) {
+			frappe.msgprint(__("Choose the Background Login User first."));
+			return;
+		}
+		frappe.confirm(
+			__("Create a new API key for {0} and send it to Noviz AI for background tasks? Any earlier API secret of this user stops working.", [frm.doc.bg_login_user]),
+			() =>
+				frappe.call({ method: "noviz_ai.background.connect_login", freeze: true }).then((r) => {
+					frappe.show_alert({ message: (r.message && r.message.message) || __("Background login connected."), indicator: "green" });
+					frm.reload_doc();
+				})
+		);
+	});
+}
 
 // Policy documents: Word / PDF per module or for every module (Common), kept
 // by Noviz AI (noviz_ai/policy_documents.py), searched when a task needs them.

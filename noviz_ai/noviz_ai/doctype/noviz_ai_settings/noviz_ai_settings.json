@@ -13,8 +13,8 @@
   "bg_enabled",
   "bg_check_minutes",
   "bg_column_break",
-  "bg_api_key",
-  "bg_api_secret",
+  "bg_login_user",
+  "bg_login_connected",
   "users_section",
   "chat_users",
   "email_section",
@@ -77,15 +77,18 @@
    "fieldtype": "Column Break"
   },
   {
-   "fieldname": "bg_api_key",
-   "fieldtype": "Data",
-   "label": "Background Login API Key",
-   "description": "API key of the ERPNext user the background tasks run as (User > API Access > Generate Keys). Its roles decide what the tasks may read."
+   "fieldname": "bg_login_user",
+   "fieldtype": "Link",
+   "options": "User",
+   "label": "Background Login User",
+   "description": "The ERPNext user the background tasks run as: its roles decide what they may read. Connect Background Login creates its API key and sends it to Noviz AI; the secret is never shown. Connecting again replaces that user's earlier API secret."
   },
   {
-   "fieldname": "bg_api_secret",
-   "fieldtype": "Password",
-   "label": "Background Login API Secret"
+   "fieldname": "bg_login_connected",
+   "fieldtype": "Check",
+   "label": "Background Login Connected",
+   "read_only": 1,
+   "default": "0"
   },
   {
    "fieldname": "users_section",
