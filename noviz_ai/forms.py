@@ -69,6 +69,8 @@ def _field(df, doc, levels, value):
 		field["reqd"] = True
 	if _read_only(df, doc, levels):
 		field["read_only"] = True
+	if df.depends_on:
+		field["depends_on"] = df.depends_on
 	field["value"] = value
 	return field
 
@@ -85,6 +87,8 @@ def _table(df, doc, levels):
 		"columns": [{**_field(c, doc, levels, None), **({"read_only": True} if parent_read_only or c.read_only else {})} for c in columns],
 		"rows": [{"name": row.name, **{c.fieldname: row.get(c.fieldname) for c in columns}} if row.name else {c.fieldname: row.get(c.fieldname) for c in columns} for row in (doc.get(df.fieldname) or [])],
 	}
+	if df.depends_on:
+		table["depends_on"] = df.depends_on
 	for c in table["columns"]:
 		c.pop("value", None)
 	if df.reqd:
@@ -174,12 +178,23 @@ def form_definition(spec):
 	sections = [{"label": s["label"], "columns": [c for c in s["columns"] if c]} for s in sections]
 	sections = [s for s in sections if s["columns"]]
 
-	definition = {"doctype": doctype, "docstatus": doc.docstatus, "sections": sections}
+	definition = {"doctype": doctype, "docstatus": doc.docstatus, "sections": sections, "doc": _condition_values(doc, meta)}
 	if name:
 		title = doc.get_title()
 		definition["name"] = name
 		definition["title"] = f"{name} · {title}" if title and title != name else name
 	return definition
+
+
+def _condition_values(doc, meta):
+	"""The record's values the display conditions (depends_on) read: each field, a line table as its row count."""
+	values = {}
+	for df in meta.fields:
+		if df.fieldtype in BREAKS or df.fieldtype == "Column Break":
+			continue
+		value = doc.get(df.fieldname)
+		values[df.fieldname] = [{}] * len(value or []) if df.fieldtype in table_fields else value
+	return values
 
 
 def save_form(spec):
