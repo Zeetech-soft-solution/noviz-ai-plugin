@@ -224,7 +224,7 @@ def execute_call_spec(spec: dict):
 		here = older_names_here(doctype, spec.get("older_names"))
 		rows = frappe.get_list(
 			doctype,
-			fields=rename_columns(columns_on_this_site(doctype, [here.get(f, f) for f in (spec.get("fields") or ["name"])]), here),
+			fields=columns_on_this_site(doctype, rename_columns(spec.get("fields") or ["name"], here)),
 			filters=frappe15_filters(doctype, rename_filters(spec.get("filters"), here)),
 			order_by=rename_order_by(spec.get("order_by"), here),
 			limit_page_length=spec.get("limit") or 20,

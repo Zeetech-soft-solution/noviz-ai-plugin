@@ -52,11 +52,13 @@ def older_names_here(doctype: str, older) -> dict:
 
 
 def rename_columns(columns, here: dict):
-	"""Columns already on their older names: each read as the current name ("source as utm_source")."""
+	"""The columns asked (current names): each renamed one read from its older field
+	under the current name ("source as utm_source"). Two current names may share
+	one older field (Budget's from_fiscal_year and to_fiscal_year were both
+	fiscal_year): each is read under its own name."""
 	if not here:
 		return columns
-	current = {old: now for now, old in here.items()}
-	return [f"{c} as {current[c]}" if c in current else c for c in columns]
+	return [f"{here[c]} as {c}" if c in here else c for c in columns]
 
 
 def rename_filters(filters, here: dict):
