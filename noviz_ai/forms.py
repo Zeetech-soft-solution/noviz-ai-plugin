@@ -116,9 +116,19 @@ def _apply(doc, meta, values):
 				if rows.get(row.get("name")):
 					rows[row["name"]].update(fields)
 				elif not row.get("name"):
-					doc.append(key, fields)
+					_unset_missing(doc.append(key, fields), fields)
 		else:
 			doc.set(key, value)
+
+
+def _unset_missing(row, given):
+	"""A new line as the desk form starts one: a field not given and still at its empty value is left unset,
+	so ERPNext's own fill-in (set_missing_values: the item's details) fills it, as when an item is picked in the form."""
+	for df in row.meta.fields:
+		if df.fieldname in given or df.fieldtype in table_fields or df.default not in (None, ""):
+			continue
+		if row.get(df.fieldname) in (0, 0.0, ""):
+			row.set(df.fieldname, None)
 
 
 def _fill(doc):
