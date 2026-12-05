@@ -61,6 +61,10 @@ def run_aggregate(spec: dict) -> dict:
 	carry_fields: fields shown next to each group, functionally tied to it ("customer.mobile_no")
 	sort: "metric" (first metric, highest first; default) or "key"
 	page_index (1-based), page_count (at most MAX_PAGE)
+	rows (optional): the primary's records are the rows: {"doctype", "group_by"
+	(its field the rows are grouped by), "filters", "fields" (shown on each row)}.
+	group_by is then this DocType's link to those records; every figure lands on
+	the record it links to (0 where none), see _on_rows.
 
 	Returns {"groups": [{"key", <metric names>, <carried fields>}], "totalGroups",
 	"pageIndex", "pageCount", "hasMore", "overall": {<metric name>: value}}.
@@ -81,6 +85,10 @@ def run_aggregate(spec: dict) -> dict:
 	carry = [c for c in (spec.get("carry_fields") or []) if isinstance(c, str) and c]
 	groups: dict = {}
 	overall: dict = {}
+	rows_spec = spec.get("rows") if isinstance(spec.get("rows"), dict) else None
+	if rows_spec and not group_by:
+		frappe.throw("Noviz AI: rows need group_by, the link to their records.")
+	linked: list = []
 
 	for index, m in enumerate(metrics):
 		fn = _AGGREGATE_SQL.get(m.get("op"))
@@ -89,6 +97,20 @@ def run_aggregate(spec: dict) -> dict:
 		name = m.get("name") or f'{m.get("op")}_{m.get("field") or "name"}'
 		field = m.get("field") or "name"
 		merged = _merge_filters(filters, m.get("filters"))
+
+		if rows_spec:
+			# Per linked record: the figure and how many records made it (for avg).
+			linked.append(
+				frappe.get_list(
+					doctype,
+					fields=[f"{group_by} as _key", {fn: field, "as": "_v"}, {"COUNT": "name", "as": "_n"}],
+					filters=merged,
+					group_by=group_by,
+					limit_page_length=0,
+					parent_doctype=parent_doctype,
+				)
+			)
+			continue
 
 		# The figure over everything (correct for avg / min / max too).
 		total_rows = frappe.get_list(
@@ -114,6 +136,8 @@ def run_aggregate(spec: dict) -> dict:
 					entry[_alias(c)] = r.get(_alias(c))
 
 	names = [m.get("name") or f'{m.get("op")}_{m.get("field") or "name"}' for m in metrics]
+	if rows_spec:
+		groups, overall = _on_rows(rows_spec, metrics, names, linked)
 	zero_when_missing = {n for n, m in zip(names, metrics) if m.get("op") in ("sum", "count")}
 	for entry in groups.values():
 		for n in names:
@@ -137,6 +161,76 @@ def run_aggregate(spec: dict) -> dict:
 		"hasMore": start + page_count < len(ordered),
 		"overall": overall,
 	}
+
+
+def _on_rows(rows_spec: dict, metrics: list, names: list, linked: list):
+	"""The primary's records are the rows (the relay's core/primaryRows.ts):
+	every record matching its filters, grouped by its field, in the order
+	read; each figure combined over the records in a row (sum and count add,
+	avg weighs by count, min and max compare), 0 where none. A figure whose
+	record is not one of the rows does not count. The overall figure is over
+	the rows."""
+	doctype = rows_spec.get("doctype")
+	key_field = rows_spec.get("group_by") or "name"
+	shown = [f for f in (rows_spec.get("fields") or []) if isinstance(f, str) and re.fullmatch(r"[a-z][a-z0-9_]*", f)]
+	if not doctype or not re.fullmatch(r"[a-z][a-z0-9_]*", key_field):
+		frappe.throw("Noviz AI: rows need a doctype and a plain group_by field.")
+	if not frappe.has_permission(doctype, "read"):
+		frappe.throw(f"Noviz AI: you do not have permission to read {doctype} records.", frappe.PermissionError)
+	records = frappe.get_list(
+		doctype,
+		fields=list(dict.fromkeys(["name", f"{key_field} as _key", *shown])),
+		filters=_as_list(rows_spec.get("filters")),
+		limit_page_length=0,
+	)
+	group_of: dict = {}
+	groups: dict = {}
+	for r in records:
+		key = "(none)" if r.get("_key") in (None, "") else r.get("_key")
+		group_of[r.get("name")] = key
+		if key not in groups:
+			groups[key] = {"key": key, **{f: r.get(f) for f in shown}}
+
+	acc: dict = {}
+	for name, m, rows in zip(names, metrics, linked):
+		op = m.get("op")
+		for r in rows:
+			key = group_of.get(r.get("_key"))
+			if key is None:
+				continue
+			value, count = r.get("_v"), r.get("_n") or 0
+			a = acc.setdefault((key, name), {"sum": 0.0, "count": 0, "best": None})
+			a["count"] += count
+			if op in ("min", "max"):
+				if value is not None and (a["best"] is None or (value > a["best"] if op == "max" else value < a["best"])):
+					a["best"] = value
+			else:
+				a["sum"] += float(value or 0) * (count if op == "avg" else 1)
+
+	def figure(op, a):
+		if a is None:
+			return 0 if op in ("sum", "count") else None
+		if op == "avg":
+			return a["sum"] / a["count"] if a["count"] else None
+		if op in ("min", "max"):
+			return a["best"]
+		return a["sum"]
+
+	overall: dict = {}
+	for name, m in zip(names, metrics):
+		op = m.get("op")
+		total = None
+		for key, entry in groups.items():
+			a = acc.get((key, name))
+			entry[name] = figure(op, a)
+			if a is not None:
+				total = {"sum": 0.0, "count": 0, "best": None} if total is None else total
+				total["count"] += a["count"]
+				total["sum"] += a["sum"]
+				if a["best"] is not None and (total["best"] is None or (a["best"] > total["best"] if op == "max" else a["best"] < total["best"])):
+					total["best"] = a["best"]
+		overall[name] = figure(op, total)
+	return groups, overall
 
 
 # Bounds the rows one grouped_rows call returns.

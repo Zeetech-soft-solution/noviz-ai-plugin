@@ -60,6 +60,8 @@ PAUSED_TURN_TTL_SECONDS = 600
 # "native_aggregate": grouped figures computed by ERPNext itself (aggregate.py,
 # call kind "aggregate"). Not "aggregate": the first release sent that name
 # while its dispatcher still rejected the call, so the relay ignores it.
+# "primary_rows": that call also takes "rows", the primary's records as the
+# rows with each figure on the record it links to (aggregate.py _on_rows).
 # "document_actions": what can happen next to a document and running it
 # (document_actions.py, call kinds "get_actions" and "run_action").
 # "my_work": the user's approvals, to-dos and unread notifications with
@@ -74,7 +76,7 @@ PAUSED_TURN_TTL_SECONDS = 600
 # "email": the email agent's calls (mail/: setup, a document's recipients, send, read).
 # "batch": several reads in one round trip (dispatcher.py, call kind "batch"):
 # the deep agent's plan pulls and agents working side by side.
-CAPABILITIES = ["native_aggregate", "document_actions", "my_work", "grouped_rows", "document_activity", "document_comment", "document_attach", "batch", "email"]
+CAPABILITIES = ["native_aggregate", "primary_rows", "document_actions", "my_work", "grouped_rows", "document_activity", "document_comment", "document_attach", "batch", "email"]
 # "tasks_admin": the user is a Noviz AI admin (may edit Noviz AI Settings), so
 # the chat offers them the background task tools. Sent only for an admin.
 TASKS_ADMIN_CAPABILITY = "tasks_admin"
