@@ -142,6 +142,11 @@ def form_definition(spec):
 			raise frappe.PermissionError
 		doc = frappe.new_doc(doctype)
 		saved = {}
+		# The company selected in the chat: a new record's company, unless the values name one.
+		if spec.get("company"):
+			for df in meta.fields:
+				if df.fieldtype == "Link" and df.options == "Company":
+					doc.set(df.fieldname, spec["company"])
 	_apply(doc, meta, spec.get("values"))
 	if doc.docstatus == 0:
 		_fill(doc)
