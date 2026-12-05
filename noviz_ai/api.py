@@ -76,7 +76,7 @@ PAUSED_TURN_TTL_SECONDS = 600
 # "email": the email agent's calls (mail/: setup, a document's recipients, send, read).
 # "batch": several reads in one round trip (dispatcher.py, call kind "batch"):
 # the deep agent's plan pulls and agents working side by side.
-CAPABILITIES = ["native_aggregate", "primary_rows", "document_actions", "my_work", "grouped_rows", "document_activity", "document_comment", "document_attach", "batch", "email"]
+CAPABILITIES = ["native_aggregate", "primary_rows", "document_actions", "my_work", "grouped_rows", "document_activity", "document_comment", "document_attach", "batch", "email", "form"]
 # "tasks_admin": the user is a Noviz AI admin (may edit Noviz AI Settings), so
 # the chat offers them the background task tools. Sent only for an admin.
 TASKS_ADMIN_CAPABILITY = "tasks_admin"

@@ -10,10 +10,10 @@ import json
 
 import frappe
 
-SUPPORTED_KINDS = {"get_list", "get_doc", "create_doc", "update_doc", "reply_communication", "send_communication", "mark_notification_read", "run_report", "list_inbox_emails", "send_reply_email", "aggregate", "get_actions", "run_action", "my_work", "grouped_rows", "get_activity", "get_attachment", "add_comment", "attach_file", "batch", "email_setup", "email_rules", "email_recipients", "email_send", "email_list"}
+SUPPORTED_KINDS = {"get_list", "get_doc", "create_doc", "update_doc", "reply_communication", "send_communication", "mark_notification_read", "run_report", "list_inbox_emails", "send_reply_email", "aggregate", "get_actions", "run_action", "my_work", "grouped_rows", "get_activity", "get_attachment", "add_comment", "attach_file", "batch", "email_setup", "email_rules", "email_recipients", "email_send", "email_list", "form_definition", "save_form"}
 # batch (relay agents, decision 005): several reads in one round trip, each run
 # as the same user; every read gets its own result or its own error, in order.
-BATCHABLE_KINDS = {"get_list", "get_doc", "aggregate", "grouped_rows", "run_report", "get_actions", "get_activity", "list_inbox_emails", "email_setup", "email_rules", "email_recipients", "email_list"}
+BATCHABLE_KINDS = {"get_list", "get_doc", "aggregate", "grouped_rows", "run_report", "get_actions", "get_activity", "list_inbox_emails", "email_setup", "email_rules", "email_recipients", "email_list", "form_definition"}
 MAX_BATCH = 10
 
 
@@ -83,6 +83,12 @@ def execute_call_spec(spec: dict):
 		from noviz_ai import mail
 
 		return _json_safe(getattr(mail, kind)({**spec, **(spec.get("values") or {})}))
+
+	if kind in ("form_definition", "save_form"):
+		# Forms (forms.py): the DocType's form with its values, and saving what the user saved.
+		from noviz_ai import forms
+
+		return _json_safe(getattr(forms, kind)(spec))
 
 	if kind == "my_work":
 		from noviz_ai import my_work
