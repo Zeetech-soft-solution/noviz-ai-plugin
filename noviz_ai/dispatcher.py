@@ -172,19 +172,27 @@ def execute_call_spec(spec: dict):
 	if not doctype:
 		frappe.throw("Noviz AI: the relay sent a call spec with no doctype — cannot execute it.")
 
+	# A field ERPNext 15 keeps elsewhere is read there, under the current name
+	# (older_names.py); nothing changes without one.
+	from noviz_ai.older_names import doc_on_site, site_names, site_result, site_spec
+
+	site = site_names(doctype, spec.get("older_names"))
+
 	if kind == "aggregate":
 		# Grouped figures computed by ERPNext itself (GROUP BY under this
 		# person's permissions); only the requested page goes back.
 		from noviz_ai.aggregate import run_aggregate
 
-		return _json_safe(run_aggregate(spec))
+		ran = site_spec(spec, site)
+		return _json_safe(site_result(spec, ran, run_aggregate(ran)))
 
 	if kind == "grouped_rows":
 		# Rows grouped and summed by ERPNext for the standard analyses, a
 		# page at a time, under this person's permissions.
 		from noviz_ai.aggregate import run_grouped_rows
 
-		return _json_safe(run_grouped_rows(spec))
+		ran = site_spec(spec, site)
+		return _json_safe(site_result(spec, ran, run_grouped_rows(ran)))
 
 	if kind == "get_list":
 		# Real permission check, not implied by frappe.get_list() alone —
@@ -205,7 +213,7 @@ def execute_call_spec(spec: dict):
 		# already warns against for a different cause. A real, explicit
 		# check here makes both paths behave identically and correctly.
 		# A child table is authorised through its parent (see child_parent_doctype).
-		from noviz_ai.utils import child_parent_doctype, columns_on_this_site, frappe15_filters, older_names_here, rename_columns, rename_filters, rename_order_by
+		from noviz_ai.utils import child_parent_doctype, columns_on_this_site, frappe15_filters
 
 		parent_doctype = child_parent_doctype(doctype, spec.get("filters"))
 		if not frappe.has_permission(doctype, "read", parent_doctype=parent_doctype):
@@ -220,13 +228,13 @@ def execute_call_spec(spec: dict):
 		# way. The local (non-relay) product's own erpnextConnector.ts
 		# already builds a real order_by string with this exact tie-break
 		# shape — mirrored here so both paths behave identically.
-		# A field ERPNext 15 names differently is read by that name, under the current one.
-		here = older_names_here(doctype, spec.get("older_names"))
+		# A field ERPNext 15 keeps elsewhere is read there, under the current name.
+		ran = site_spec({**spec, "fields": spec.get("fields") or ["name"]}, site)
 		rows = frappe.get_list(
 			doctype,
-			fields=columns_on_this_site(doctype, rename_columns(spec.get("fields") or ["name"], here)),
-			filters=frappe15_filters(doctype, rename_filters(spec.get("filters"), here)),
-			order_by=rename_order_by(spec.get("order_by"), here),
+			fields=columns_on_this_site(doctype, ran.get("fields")),
+			filters=frappe15_filters(doctype, ran.get("filters")),
+			order_by=ran.get("order_by"),
 			limit_page_length=spec.get("limit") or 20,
 			limit_start=spec.get("start") or 0,
 			parent_doctype=parent_doctype,
@@ -245,11 +253,8 @@ def execute_call_spec(spec: dict):
 		if not doc.has_permission("read"):
 			frappe.throw(f'Noviz AI: you do not have permission to read this {doctype} record.', frappe.PermissionError)
 		full = _json_safe(doc.as_dict())
-		# A field ERPNext 15 names differently comes back under the current name.
-		from noviz_ai.utils import older_names_here
-
-		for current, old in older_names_here(doctype, spec.get("older_names")).items():
-			full.setdefault(current, full.get(old))
+		# A field ERPNext 15 keeps elsewhere comes back under the current name.
+		doc_on_site(full, site)
 		# Real bug found live 2026-08-18: doc.as_dict() alone returns
 		# EVERY field on the real ERPNext doctype — 90+ internal/technical
 		# fields (docstatus, naming_series, base_*, ...) plus raw nested
