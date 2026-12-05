@@ -430,6 +430,9 @@ class NovizAIChat {
 				// to the normal LLM-driven path via data-action instead.
 				return this.send($btn.attr('data-action'), true);
 			}
+			// A button of a form (the relay's forms): its values go with the click.
+			const form = $btn.closest('form.nz-form')[0];
+			if (form) payload = { ...payload, args: { ...(payload.args || {}), values: noviz_ai_form_values(form) } };
 			this.runQuery(payload);
 		});
 		// A row's own id, or a next_steps action button, inside the
@@ -1189,4 +1192,26 @@ class NovizAISupport {
 		if (t.solution) $('<pre class="noviz-ai-support-text"></pre>').text(t.solution).appendTo($d);
 		else $('<p class="text-muted" style="margin:0"></p>').text(__('Not yet. Noviz support will add it here.')).appendTo($d);
 	}
+}
+
+// A form's values (the relay's forms): each named input; a line table's cells
+// are named "<table>.<row>.<column>" and become that table's rows.
+function noviz_ai_form_values(form) {
+	const values = {};
+	form.querySelectorAll('[name]').forEach((el) => {
+		if (el.disabled) return;
+		const value = el.type === 'checkbox' ? (el.checked ? 1 : 0) : el.value;
+		const parts = el.name.split('.');
+		if (parts.length === 3) {
+			const rows = (values[parts[0]] = values[parts[0]] || []);
+			const row = (rows[Number(parts[1])] = rows[Number(parts[1])] || {});
+			row[parts[2]] = value;
+		} else {
+			values[el.name] = value;
+		}
+	});
+	Object.keys(values).forEach((k) => {
+		if (Array.isArray(values[k])) values[k] = values[k].filter(Boolean);
+	});
+	return values;
 }
