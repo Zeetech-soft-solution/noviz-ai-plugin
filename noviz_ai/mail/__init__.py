@@ -302,7 +302,7 @@ def email_send(spec):
 			message_id = send(target, to=to, cc=cc, subject=subject, html=html, attachments=attachments)
 		except Exception as e:
 			frappe.db.set_value(MAILBOX, target.name, "last_error", str(e)[:500], update_modified=False)
-			frappe.throw(_("{0} could not send: {1}").format(target.email_id, e))
+			frappe.throw(_("{0} could not send: {1}").format(target.email_id, str(e)))
 		comm = _file_on_timeline(doctype, name, target.email_id, to, cc, subject, html, message_id)
 		return {"sent": True, "by": _describe_mailbox(target), "to": to, "cc": cc, "communication": comm}
 
