@@ -203,7 +203,10 @@ def store_tokens(account, body, *, replace_refresh=True):
 		account.set(field, value)
 	account.flags.ignore_permissions = True
 	account.save(ignore_permissions=True)
-	frappe.db.commit()
+	# The provider issues a new refresh token and invalidates the old one, and the
+	# OAuth callback is a GET request (Frappe does not commit those): without this
+	# commit the new tokens are lost and the mailbox can no longer connect.
+	frappe.db.commit()  # nosemgrep
 	return account
 
 
