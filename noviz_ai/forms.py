@@ -10,12 +10,19 @@
 # (set_missing_values: party details, prices, taxes; then the totals). Nothing
 # is saved here.
 #
+# A new record made from an earlier document (spec "from": its doctype, name
+# and the ERP method that makes it, the relay's declared Create-menu action)
+# starts as that method's mapped document, read only by a user who may read
+# the earlier one; its lines keep what the form does not show (the link back).
+#
 # save_form: saves the values the user saved, as the user. A new record is
 # inserted as a draft. A record that exists gets its changed fields; a line
 # row with its id gets only its changed columns (the row's other fields stay),
 # a row with no id is added.
 import frappe
 from frappe.model import table_fields
+
+from noviz_ai.document_actions import _whitelisted
 
 # Field types that hold no value of their own or cannot be typed in a chat.
 SKIP_TYPES = {"HTML", "Button", "Image", "Fold", "Heading", "Attach", "Attach Image", "Signature", "Geolocation", "Barcode", "HTML Editor", "Icon", "Color", "Rating", "Password", "Autocomplete", "Duration", "JSON", "Table MultiSelect"}
@@ -143,6 +150,47 @@ def _fill(doc):
 			frappe.clear_messages()
 
 
+def _made_from(source, target):
+	"""The new record as ERPNext's own conversion makes it from the earlier document: the method the relay names
+	(its declared Create-menu action), run only when whitelisted, as the user, who must be able to read the earlier one."""
+	doctype = _required(source, "doctype", "from")
+	name = _required(source, "name", "from")
+	frappe.get_doc(doctype, name).check_permission("read")
+	doc = _whitelisted(source.get("method"), doctype)(source_name=name)
+	if isinstance(doc, dict):
+		doc = frappe.get_doc(doc)
+	if doc.doctype != target:
+		frappe.throw(f"Noviz AI: {source.get('method')} makes a {doc.doctype}, not a {target}.")
+	# A new record: neither it nor its lines have an id yet.
+	doc.name = None
+	for row in doc.get_all_children():
+		row.name = None
+	return doc
+
+
+def _on_made(doc, meta, values):
+	"""A record made from an earlier document: each given line (the user's or the AI's) goes on top of the converted
+	line at its place, so what the form never shows (the line's link back to the earlier document) stays; a line
+	the form no longer has is left out. The other values are returned to be set as usual."""
+	rest = dict(values or {})
+	for df in meta.fields:
+		rows = rest.get(df.fieldname)
+		if df.fieldtype not in table_fields or not isinstance(rows, list):
+			continue
+		converted = list(doc.get(df.fieldname) or [])
+		merged = []
+		for i, row in enumerate(r for r in rows if isinstance(r, dict)):
+			fields = {k: v for k, v in row.items() if k not in NEVER_WRITTEN}
+			if i < len(converted):
+				converted[i].update(fields)
+				merged.append(converted[i])
+			else:
+				merged.append(doc.append(df.fieldname, fields))
+		doc.set(df.fieldname, merged)
+		del rest[df.fieldname]
+	return rest
+
+
 def form_definition(spec):
 	doctype = _required(spec, "doctype", "form_definition")
 	name = spec.get("name")
@@ -154,14 +202,19 @@ def form_definition(spec):
 	else:
 		if not frappe.has_permission(doctype, "create"):
 			raise frappe.PermissionError
-		doc = frappe.new_doc(doctype)
 		saved = {}
-		# The company selected in the chat: a new record's company, unless the values name one.
-		if spec.get("company"):
-			for df in meta.fields:
-				if df.fieldtype == "Link" and df.options == "Company":
-					doc.set(df.fieldname, spec["company"])
-	_apply(doc, meta, spec.get("values"))
+		if spec.get("from"):
+			# Made from the earlier document: its company is the earlier document's.
+			doc = _made_from(spec["from"], doctype)
+		else:
+			doc = frappe.new_doc(doctype)
+			# The company selected in the chat: a new record's company, unless the values name one.
+			if spec.get("company"):
+				for df in meta.fields:
+					if df.fieldtype == "Link" and df.options == "Company":
+						doc.set(df.fieldname, spec["company"])
+	values = _on_made(doc, meta, spec.get("values")) if (spec.get("from") and not name) else spec.get("values")
+	_apply(doc, meta, values)
 	if doc.docstatus == 0:
 		_fill(doc)
 	levels = _writable_levels(doc)
@@ -213,7 +266,11 @@ def save_form(spec):
 	meta = frappe.get_meta(doctype)
 	values = {k: v for k, v in (spec.get("values") or {}).items() if k not in NEVER_WRITTEN}
 	if not name:
-		doc = frappe.new_doc(doctype)
+		if spec.get("from"):
+			doc = _made_from(spec["from"], doctype)
+			values = _on_made(doc, meta, values)
+		else:
+			doc = frappe.new_doc(doctype)
 		_apply(doc, meta, values)
 		doc.insert()
 		frappe.db.commit()  # nosemgrep: frappe-manual-commit
