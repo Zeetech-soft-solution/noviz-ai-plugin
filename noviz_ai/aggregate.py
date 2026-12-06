@@ -25,6 +25,8 @@ from noviz_ai.utils import child_parent_doctype
 # Bounds what one request can ask ERPNext to run.
 MAX_METRICS = 24
 MAX_PAGE = 20
+# all_groups: every group in one answer, bounded as the relay's row path is.
+MAX_ALL_GROUPS = 25000
 
 
 def _merge_filters(base, own):
@@ -61,6 +63,7 @@ def run_aggregate(spec: dict) -> dict:
 	carry_fields: fields shown next to each group, functionally tied to it ("customer.mobile_no")
 	sort: "metric" (first metric, highest first; default) or "key"
 	page_index (1-based), page_count (at most MAX_PAGE)
+	all_groups (optional): every group in one answer (at most MAX_ALL_GROUPS), not one page
 	rows (optional): the primary's records are the rows: {"doctype", "group_by"
 	(its field the rows are grouped by), "filters", "fields" (shown on each row)}.
 	group_by is then this DocType's link to those records; every figure lands on
@@ -150,8 +153,13 @@ def run_aggregate(spec: dict) -> dict:
 	if spec.get("sort") != "key":
 		ordered.sort(key=lambda g: _sort_value(g.get(names[0])), reverse=True)
 
-	page_count = max(1, min(int(spec.get("page_count") or MAX_PAGE), MAX_PAGE))
-	page_index = max(1, int(spec.get("page_index") or 1))
+	if spec.get("all_groups"):
+		# Every group, for the relay to merge with other tables' figures by key.
+		page_count = max(1, min(len(ordered), MAX_ALL_GROUPS))
+		page_index = 1
+	else:
+		page_count = max(1, min(int(spec.get("page_count") or MAX_PAGE), MAX_PAGE))
+		page_index = max(1, int(spec.get("page_index") or 1))
 	start = (page_index - 1) * page_count
 	return {
 		"groups": ordered[start : start + page_count],
