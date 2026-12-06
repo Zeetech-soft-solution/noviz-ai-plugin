@@ -14,8 +14,12 @@
 # inserted as a draft. A record that exists gets its changed fields; a line
 # row with its id gets only its changed columns (the row's other fields stay),
 # a row with no id is added.
+import re
+
 import frappe
 from frappe.model import table_fields
+
+from noviz_ai.conversions import CONVERSIONS
 
 # Field types that hold no value of their own or cannot be typed in a chat.
 SKIP_TYPES = {"HTML", "Button", "Image", "Fold", "Heading", "Attach", "Attach Image", "Signature", "Geolocation", "Barcode", "HTML Editor", "Icon", "Color", "Rating", "Password", "Autocomplete", "Duration", "JSON", "Table MultiSelect"}
@@ -143,6 +147,89 @@ def _fill(doc):
 			frappe.clear_messages()
 
 
+def _scrub(text):
+	return re.sub(r"^_|_$", "", re.sub(r"[^a-z0-9]+", "_", str(text).lower()))
+
+
+def _doctypes():
+	"""The site's DocTypes by their underscore name (the conversions name them that way)."""
+	return {_scrub(name): name for name in frappe.get_all("DocType", pluck="name")}
+
+
+def _sources_of(target):
+	"""The earlier documents a record of this type can be made from, by the ERP's own conversions."""
+	names = _doctypes()
+	return [names[source] for source, to, _ in CONVERSIONS if to == _scrub(target) and source in names]
+
+
+def _converted(source, target):
+	"""A new record made from an earlier document of its flow: the ERP's own conversion for the pair, as its
+	Create menu calls it. It returns the unsaved record. A pair the ERP has no conversion for is refused with the ones it has."""
+	doctype = _required(source, "doctype", "from")
+	name = _required(source, "name", "from")
+	path = next((p for s, to, p in CONVERSIONS if s == _scrub(doctype) and to == _scrub(target)), None)
+	if not path:
+		allowed = _sources_of(target)
+		frappe.throw(f"A {target} is not made from a {doctype} in this ERP; it is made from: {', '.join(allowed)}." if allowed else f"A {target} is not made from an earlier document in this ERP; it is created new.")
+	doc = frappe.get_attr(path)(source_name=name)
+	# A new record: neither it nor its lines have an id yet.
+	doc.name = None
+	for row in doc.get_all_children():
+		row.name = None
+	return doc
+
+
+def _merge_converted(doc, meta, values):
+	"""A record made from an earlier document: its lines are the ERP's converted lines, each given line (the user's
+	or the AI's) on top of the one at its place, so what the form never shows (the link back to the source) stays."""
+	rest = dict(values or {})
+	for df in meta.fields:
+		rows = rest.get(df.fieldname)
+		if df.fieldtype not in table_fields or not isinstance(rows, list):
+			continue
+		converted = list(doc.get(df.fieldname) or [])
+		merged = []
+		for i, row in enumerate(r for r in rows if isinstance(r, dict)):
+			fields = {k: v for k, v in row.items() if k not in NEVER_WRITTEN}
+			if i < len(converted):
+				converted[i].update(fields)
+				merged.append(converted[i])
+			else:
+				merged.append(doc.append(df.fieldname, fields))
+		doc.set(df.fieldname, merged)
+		del rest[df.fieldname]
+	return rest
+
+
+def form_sources(spec):
+	"""What a record can be made from, and the party's records of those types with their own status."""
+	doctype = _required(spec, "doctype", "form_sources")
+	sources = _sources_of(doctype)
+	party = spec.get("party")
+	earlier = []
+	if party:
+		for source in sources:
+			try:
+				meta = frappe.get_meta(source)
+				party_field = next((f for f in ("customer", "supplier", "party_name") if meta.has_field(f)), None)
+				if not party_field:
+					continue
+				wanted = ["name", "docstatus"] + [f for f in ("status", "transaction_date", "posting_date", "grand_total", "currency") if meta.has_field(f)]
+				for row in frappe.get_list(source, filters={party_field: party, "docstatus": ["<", 2]}, fields=wanted, order_by="creation desc", limit_page_length=10):
+					earlier.append({"type": source, **row})
+			except Exception:
+				frappe.clear_messages()
+	result = {"doctype": doctype, "created_from": sources}
+	if party:
+		result.update({"party": party, "earlier_documents": earlier, "pass": {"customer_or_supplier": party}})
+	result["note"] = (
+		"To continue one of these, pass created_from {entity, id} in the create call; each record's status is the ERP's own."
+		if sources
+		else "This record is not made from an earlier document in this ERP: create it new."
+	)
+	return result
+
+
 def form_definition(spec):
 	doctype = _required(spec, "doctype", "form_definition")
 	name = spec.get("name")
@@ -154,14 +241,15 @@ def form_definition(spec):
 	else:
 		if not frappe.has_permission(doctype, "create"):
 			raise frappe.PermissionError
-		doc = frappe.new_doc(doctype)
+		doc = _converted(spec["from"], doctype) if spec.get("from") else frappe.new_doc(doctype)
 		saved = {}
 		# The company selected in the chat: a new record's company, unless the values name one.
-		if spec.get("company"):
+		if spec.get("company") and not spec.get("from"):
 			for df in meta.fields:
 				if df.fieldtype == "Link" and df.options == "Company":
 					doc.set(df.fieldname, spec["company"])
-	_apply(doc, meta, spec.get("values"))
+	given = _merge_converted(doc, meta, spec.get("values")) if (spec.get("from") and not name) else spec.get("values")
+	_apply(doc, meta, given)
 	if doc.docstatus == 0:
 		_fill(doc)
 	levels = _writable_levels(doc)
@@ -213,7 +301,11 @@ def save_form(spec):
 	meta = frappe.get_meta(doctype)
 	values = {k: v for k, v in (spec.get("values") or {}).items() if k not in NEVER_WRITTEN}
 	if not name:
-		doc = frappe.new_doc(doctype)
+		if spec.get("from"):
+			doc = _converted(spec["from"], doctype)
+			values = _merge_converted(doc, meta, values)
+		else:
+			doc = frappe.new_doc(doctype)
 		_apply(doc, meta, values)
 		doc.insert()
 		frappe.db.commit()  # nosemgrep: frappe-manual-commit
