@@ -5,6 +5,8 @@
 # Frappe's own functions, so permissions, workflow conditions and ERPNext's
 # own refusal messages apply exactly as in the Desk. The relay only declares
 # the "make" and "server" actions it may offer (method names), as data.
+import inspect
+
 import frappe
 from frappe.model.workflow import apply_workflow, get_transitions, get_workflow_name
 from frappe.modules.utils import get_module_app
@@ -40,6 +42,18 @@ def _whitelisted(method: str, doctype: str):
 	fn = frappe.get_attr(_on_this_site(method, doctype))
 	frappe.is_whitelisted(fn)
 	return fn
+
+
+def _made_by(fn, doctype: str, name: str):
+	"""ERPNext's conversion of an earlier document, called with the names its own signature takes:
+	most take source_name; the payment from an invoice (get_payment_entry) takes the document type and
+	name (dt, dn)."""
+	params = inspect.signature(inspect.unwrap(fn)).parameters
+	if "source_name" in params:
+		return fn(source_name=name)
+	if "dt" in params and "dn" in params:
+		return fn(dt=doctype, dn=name)
+	frappe.throw(f"Noviz AI: {fn.__name__} does not take the earlier document.")
 
 
 def _workflow_state(doc, workflow: str):
@@ -109,7 +123,7 @@ def run_action(spec: dict) -> dict:
 	if kind == "make":
 		# ERPNext's own mapper builds the next document; it is saved as a
 		# draft, as the Desk does when the user saves the mapped form.
-		new_doc = _whitelisted(action.get("method"), doc.doctype)(source_name=doc.name)
+		new_doc = _made_by(_whitelisted(action.get("method"), doc.doctype), doc.doctype, doc.name)
 		if isinstance(new_doc, dict):
 			new_doc = frappe.get_doc(new_doc)
 		if values:
