@@ -22,7 +22,7 @@
 import frappe
 from frappe.model import table_fields
 
-from noviz_ai.document_actions import _whitelisted
+from noviz_ai.document_actions import _made_by, _whitelisted
 
 # Field types that hold no value of their own or cannot be typed in a chat.
 SKIP_TYPES = {"HTML", "Button", "Image", "Fold", "Heading", "Attach", "Attach Image", "Signature", "Geolocation", "Barcode", "HTML Editor", "Icon", "Color", "Rating", "Password", "Autocomplete", "Duration", "JSON", "Table MultiSelect"}
@@ -156,7 +156,7 @@ def _made_from(source, target):
 	doctype = _required(source, "doctype", "from")
 	name = _required(source, "name", "from")
 	frappe.get_doc(doctype, name).check_permission("read")
-	doc = _whitelisted(source.get("method"), doctype)(source_name=name)
+	doc = _made_by(_whitelisted(source.get("method"), doctype), doctype, name)
 	if isinstance(doc, dict):
 		doc = frappe.get_doc(doc)
 	if doc.doctype != target:
