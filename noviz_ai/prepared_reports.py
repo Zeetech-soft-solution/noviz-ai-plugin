@@ -6,6 +6,7 @@
 # Everything here is ERPNext's own: its permission checks, its job, its copy,
 # its error. Only the user's own copies are read.
 import json
+import time
 
 import frappe
 
@@ -14,6 +15,10 @@ FRESH_MINUTES = 15
 # ERPNext stops a background report after 25 minutes unless the Report has its own timeout.
 REPORT_TIMEOUT_SECONDS = 25 * 60
 WAITING_STATUSES = ("Queued", "Started")
+# A report just started is watched this long before the chat is told to wait: a filter
+# ERPNext refuses comes back within a second or two, and as the answer to this call the
+# AI can correct it, as with a report run directly.
+WATCH_SECONDS = 5
 
 
 def in_background(report_name):
@@ -44,6 +49,13 @@ def prepare(report_name, filters):
 	# ERPNext starts the job when this request is committed; the question goes on after this
 	# call (the model still writes its answer), so the job would wait for that.
 	frappe.db.commit()  # nosemgrep: frappe-manual-commit
+	for _ in range(WATCH_SECONDS):
+		time.sleep(1)
+		# A new transaction sees what the job has written since.
+		frappe.db.commit()  # nosemgrep: frappe-manual-commit
+		answer = copy(name)
+		if "rows" in answer:
+			return answer
 	return {"preparing": {"name": name}}
 
 

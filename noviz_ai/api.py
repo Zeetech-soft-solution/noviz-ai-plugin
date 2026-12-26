@@ -359,7 +359,7 @@ def _drive_fetch_continue_loop(result, base_url, headers, session, round_trips=0
 			_pause(result, round_trips)
 			return {"status": "working", "turnId": result["turnId"]}
 		call_spec = result["request"]
-		if can_pause and not report_turn and _may_take_long(call_spec):
+		if can_pause and not report_turn and _reports_now(call_spec):
 			_pause(result, round_trips)
 			return {"status": "working", "turnId": result["turnId"], "report": True}
 		round_trips += 1
@@ -397,13 +397,17 @@ def _take_paused(turn_id):
 	return state
 
 
-def _may_take_long(call_spec):
-	"""A report the chat can wait for, which ERPNext would run here and now (it has not marked it as long)."""
-	if call_spec.get("kind") != "run_report" or not call_spec.get("prepare") or call_spec.get("background"):
-		return False
+def _reports_now(call_spec):
+	"""The reports in this call (alone, or with other reads in a batch) that the chat
+	can wait for and ERPNext would run here and now: it has not marked them as long."""
 	from noviz_ai import prepared_reports
 
-	return not prepared_reports.in_background(call_spec.get("reportName"))
+	calls = (call_spec.get("requests") or []) if call_spec.get("kind") == "batch" else [call_spec]
+	return [
+		call for call in calls
+		if isinstance(call, dict) and call.get("kind") == "run_report" and call.get("prepare") and not call.get("background")
+		and not prepared_reports.in_background(call.get("reportName"))
+	]
 
 
 @frappe.whitelist()
@@ -429,8 +433,9 @@ def continue_turn(turn_id: str, background=None):
 		frappe.throw("This answer took too long to continue. Please ask again.")
 	report_turn = None
 	if background:
-		state["result"]["request"]["background"] = True
-	elif _may_take_long(state["result"]["request"]):
+		for call in _reports_now(state["result"]["request"]):
+			call["background"] = True
+	elif _reports_now(state["result"]["request"]):
 		report_turn = turn_id
 	else:
 		_take_paused(turn_id)
