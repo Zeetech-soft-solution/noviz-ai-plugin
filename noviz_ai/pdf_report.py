@@ -280,7 +280,7 @@ def _tenant_saved_columns(report_name: str) -> list:
 	return wanted
 
 
-def run_named_report(report_name: str, filters: dict):
+def run_named_report(report_name: str, filters: dict, prepared: str | None = None):
 	"""Real ERPNext named report (General Ledger, Profit and Loss, ...) —
 	frappe.desk.query_report.run() is the exact same real, whitelisted
 	function ERPNext's own desk Query Report screen calls, real
@@ -294,10 +294,19 @@ def run_named_report(report_name: str, filters: dict):
 	the tenant has a SAVED trimmed version of this report (a Custom Report
 	row), columns is narrowed to that saved subset. columns is [] only
 	when the report exposes no usable metadata — caller then falls back
-	to columns_from_rows()."""
+	to columns_from_rows().
+
+	`prepared`: the copy ERPNext prepared in the background, which the chat
+	shows (prepared_reports.py): the PDF is of that copy, not of a new run."""
 	from frappe.desk.query_report import run as run_query_report
 
-	message = run_query_report(report_name=report_name, filters=filters or {}, ignore_prepared_report=True)
+	message = None
+	if prepared:
+		from noviz_ai import prepared_reports
+
+		message = prepared_reports.copy_message(prepared)[0]
+	if message is None:
+		message = run_query_report(report_name=report_name, filters=filters or {}, ignore_prepared_report=True)
 	from noviz_ai.dispatcher import _normalize_report_result
 
 	rows = _normalize_report_result(message)
