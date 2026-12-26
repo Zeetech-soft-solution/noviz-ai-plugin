@@ -26,7 +26,8 @@ class TestPreparedReports(unittest.TestCase):
 		self.pr = mock.MagicMock()
 		self.pr.get_completed_prepared_report.return_value = None
 		self.pr.get_reports_in_queued_state.return_value = []
-		self.pr.make_prepared_report.return_value = {"name": "new1"}
+		self.ends = "Started"
+		self.pr.make_prepared_report.side_effect = self._make
 		self.qr = mock.MagicMock()
 		self.qr.get_prepared_report_result.return_value = {"result": [{"account": "Sales"}], "columns": []}
 		frappe = mock.MagicMock()
@@ -43,9 +44,13 @@ class TestPreparedReports(unittest.TestCase):
 			"frappe.core.doctype.prepared_report.prepared_report": self.pr,
 			"frappe.desk.query_report": self.qr,
 		}
-		for patcher in (mock.patch.dict(sys.modules, modules), mock.patch.object(prepared_reports, "frappe", frappe), mock.patch.object(dispatcher, "frappe", frappe)):
+		for patcher in (mock.patch.dict(sys.modules, modules), mock.patch.object(prepared_reports, "frappe", frappe), mock.patch.object(dispatcher, "frappe", frappe), mock.patch.object(prepared_reports.time, "sleep")):
 			patcher.start()
 			self.addCleanup(patcher.stop)
+
+	def _make(self, *_args):
+		self._copy("new1", self.ends, minutes=0, error="frappe.exceptions.ValidationError: From Date and To Date are mandatory")
+		return {"name": "new1"}
 
 	def _throw(self, message, exc=ValueError):
 		raise exc(message)
@@ -64,8 +69,15 @@ class TestPreparedReports(unittest.TestCase):
 
 	def test_a_long_report_is_started_in_erpnexts_background(self):
 		self.assertEqual(self._run(prepare=True), {"preparing": {"name": "new1"}})
-		self.frappe.db.commit.assert_called_once()
+		self.frappe.db.commit.assert_called()
 		self.qr.run.assert_not_called()
+
+	def test_one_that_ends_at_once_answers_the_call_itself(self):
+		self.ends = "Completed"
+		self.assertEqual(self._run(prepare=True)["rows"], [{"account": "Sales"}])
+		self.ends = "Error"
+		with self.assertRaisesRegex(ValueError, "^From Date and To Date are mandatory$"):
+			self._run(prepare=True)
 
 	def test_one_already_on_its_way_is_not_started_again(self):
 		self._copy("q1", "Started")
@@ -157,6 +169,13 @@ class TestReportTurn(unittest.TestCase):
 		self.assertEqual(api.continue_turn("t1")["status"], "final")
 		self.assertEqual(self.cache.store, {})
 		self.assertEqual(api.continue_turn("t1", background=1), {"status": "running"})
+
+	def test_a_report_with_other_reads_in_a_batch(self):
+		batch = {"kind": "batch", "requests": [{"kind": "get_list"}, {"kind": "run_report", "reportName": "R", "prepare": True}]}
+		first = api._drive_fetch_continue_loop({"status": "fetch", "turnId": "t1", "request": batch}, "https://relay", {}, None, can_pause=True)
+		self.assertTrue(first["report"])
+		self.assertEqual(api.continue_turn("t1", background=1)["status"], "final")
+		self.assertEqual([r.get("background") for r in self.ran[0]["requests"]], [None, True])
 
 	def test_a_report_moved_while_it_runs_is_answered_once(self):
 		self._start()
