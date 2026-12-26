@@ -276,6 +276,7 @@ class NovizAIChat {
 		// until loaded: the server then uses the user's default company.
 		this.company = null;
 		this.render();
+		this._listenForReports();
 	}
 
 	render() {
@@ -612,7 +613,7 @@ class NovizAIChat {
 		this.$sendBtn.prop('disabled', true);
 		const $placeholder = this.addMessage('assistant', __('Loading...'));
 		const stopThinking = this._startThinking($placeholder);
-		return this._call('noviz_ai.api.next_page', { tool: payload.tool, args: JSON.stringify(payload.args || {}), can_continue: 1, company: this.company })
+		return this._call('noviz_ai.api.next_page', { tool: payload.tool, args: JSON.stringify(payload.args || {}), can_continue: 1, can_wait: 1, company: this.company })
 			.then((message) => this._untilFinal(message))
 			.then(
 				(message) => { stopThinking(); this._renderTurnResult($placeholder, message); },
@@ -744,6 +745,7 @@ class NovizAIChat {
 			this.appendReportLink($thinking, message.report);
 		}
 		this.addPrintChoices($thinking);
+		if (message && message.waiting) this._waitFor(message.waiting);
 		// Track the relay's own turnId so the NEXT message continues this
 		// same conversation instead of starting fresh — real memory, not
 		// just a longer single reply. Works the same way whether the turn
@@ -783,7 +785,7 @@ class NovizAIChat {
 		const $thinking = this.addMessage('assistant', __('Thinking...'));
 		const stopThinking = this._startThinking($thinking);
 
-		this._call('noviz_ai.api.send_message', { prompt: prompt, previous_turn_id: this.lastTurnId, can_continue: 1, company: this.company })
+		this._call('noviz_ai.api.send_message', { prompt: prompt, previous_turn_id: this.lastTurnId, can_continue: 1, can_wait: 1, company: this.company })
 			.then((message) => this._untilFinal(message))
 			.then(
 				(message) => { stopThinking(); this._renderTurnResult($thinking, message); },
@@ -847,9 +849,111 @@ class NovizAIChat {
 	 *  to continue the same turn until the final answer arrives. */
 	_untilFinal(message) {
 		if (message && message.status === 'working' && message.turnId) {
+			if (message.report) return this._runReport(message.turnId).then((next) => this._untilFinal(next));
 			return this._call('noviz_ai.api.continue_turn', { turn_id: message.turnId }).then((next) => this._untilFinal(next));
 		}
 		return Promise.resolve(message);
+	}
+
+	/** A report that may take long, in a request of its own. Still running
+	 *  after REPORT_WAIT_MS: ERPNext prepares it in the background instead
+	 *  and the question is answered at once; the first request's outcome is
+	 *  then left aside (a plain fetch, so its late error opens no dialog). */
+	_runReport(turnId) {
+		const REPORT_WAIT_MS = 25000;
+		return new Promise((resolve, reject) => {
+			let moved = false;
+			const timer = setTimeout(() => {
+				moved = true;
+				this._call('noviz_ai.api.continue_turn', { turn_id: turnId, background: 1 }).then((next) => {
+					// Finished in that moment: the first request brings the answer.
+					if (next && next.status === 'running') { moved = false; return; }
+					resolve(next);
+				}, reject);
+			}, REPORT_WAIT_MS);
+			fetch('/api/method/noviz_ai.api.continue_turn', {
+				method: 'POST',
+				headers: { 'X-Frappe-CSRF-Token': frappe.csrf_token, 'Content-Type': 'application/json', Accept: 'application/json' },
+				body: JSON.stringify({ turn_id: turnId }),
+			}).then(async (res) => {
+				const body = await res.json().catch(() => ({}));
+				if (body.message && body.message.status === 'superseded') return;
+				clearTimeout(timer);
+				if (res.ok) return resolve(body.message);
+				if (moved) return;
+				let text = body.exception || __('ERPNext could not finish this report (HTTP {0}).', [res.status]);
+				try { text = JSON.parse(JSON.parse(body._server_messages)[0]).message || text; } catch (e) { /* no server message */ }
+				frappe.msgprint(text);
+				reject(new Error(text));
+			}).catch((err) => { if (!moved) { clearTimeout(timer); reject(err); } });
+		});
+	}
+
+	/** Reports ERPNext is preparing for this user's questions. Kept in the
+	 *  browser, so one that is ready after the chat was closed opens when
+	 *  the chat is opened again. */
+	_waitingReports(change) {
+		const key = `noviz_ai_waiting_reports:${frappe.session.user}`;
+		const DAY = 24 * 3600 * 1000;
+		let kept = {};
+		try { kept = JSON.parse(window.localStorage.getItem(key)) || {}; } catch (e) { kept = this._waitingHere || {}; }
+		Object.keys(kept).forEach((name) => { if (Date.now() - kept[name].at > DAY) delete kept[name]; });
+		if (change) {
+			change(kept);
+			this._waitingHere = kept;
+			try { window.localStorage.setItem(key, JSON.stringify(kept)); } catch (e) { /* storage unavailable: kept while the page is open */ }
+		}
+		return kept;
+	}
+
+	_waitFor(reports) {
+		this._waitingReports((kept) => reports.forEach((r) => { kept[r.name] = { title: r.title, query: r.query, company: this.company, at: Date.now() }; }));
+		// Ready before this answer arrived: ERPNext's message has already passed.
+		this._openReadyReports();
+	}
+
+	/** ERPNext tells the user's screens itself when a report is ready
+	 *  ("report_generated", what its own report page listens to). It sends
+	 *  nothing when one fails, so the ones waited for are also checked now
+	 *  and then, and once when the chat opens. */
+	_listenForReports() {
+		frappe.realtime.on('report_generated', (data) => {
+			if (data && this._waitingReports()[data.name]) this._openReport(data.name);
+		});
+		setInterval(() => this._openReadyReports(), 60000);
+		this._openReadyReports();
+	}
+
+	_openReadyReports() {
+		const names = Object.keys(this._waitingReports());
+		if (!names.length || !this.$log.closest('body').length) return;
+		frappe.xcall('noviz_ai.api.prepared_reports_status', { names: JSON.stringify(names) }).then((status) => {
+			names.filter((name) => (status || {})[name] === 'done').forEach((name) => this._openReport(name));
+		}, () => { /* asked again at the next check */ });
+	}
+
+	/** The report as the agent's own message: nobody asked again. Taken off
+	 *  the list first, so it opens once. The question being typed or
+	 *  answered at that moment is not touched. */
+	_openReport(name) {
+		let report;
+		this._waitingReports((kept) => { report = kept[name]; delete kept[name]; });
+		if (!report) return;
+		this._call('noviz_ai.api.next_page', { tool: report.query.tool, args: JSON.stringify(report.query.args), can_continue: 1, can_wait: 1, company: report.company })
+			.then((message) => this._untilFinal(message))
+			.then((message) => {
+				const answering = this.sending ? this.$log.children('.noviz-ai-chat-msg').last() : null;
+				const $msg = this.addMessage('assistant', '');
+				if (answering && answering.length) $msg.insertBefore(answering);
+				// The conversation goes on from the user's own last question.
+				const lastTurnId = this.lastTurnId;
+				this._renderTurnResult($msg, message);
+				this.lastTurnId = lastTurnId;
+			}, () => {
+				// Noviz AI could not be reached: tried again at the next checks, three times in all.
+				report.tries = (report.tries || 0) + 1;
+				if (report.tries < 3) this._waitingReports((kept) => { kept[name] = report; });
+			});
 	}
 
 	/** A short optional note travels alongside the image (e.g. "this is

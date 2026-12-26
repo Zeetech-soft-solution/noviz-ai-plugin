@@ -128,6 +128,16 @@ def execute_call_spec(spec: dict):
 			frappe.throw('Noviz AI: a "run_report" call spec requires a "reportName" — cannot execute it.')
 		from frappe.desk.query_report import run as run_query_report
 
+		# The chat can open a report by itself later (prepared_reports.py): one ERPNext
+		# prepares in the background is started there, and "prepared" reads that copy.
+		if spec.get("prepared") or spec.get("prepare"):
+			from noviz_ai import prepared_reports
+
+			if spec.get("prepared"):
+				return _json_safe(prepared_reports.copy(spec["prepared"]))
+			if spec.get("background") or prepared_reports.in_background(report_name):
+				return _json_safe(prepared_reports.prepare(report_name, spec.get("reportFilters") or {}))
+
 		# Frappe marks a report that once took over 15 s as a "prepared report";
 		# without this it answers with no rows and only queues the report.
 		message = run_query_report(report_name=report_name, filters=spec.get("reportFilters") or {}, ignore_prepared_report=True)

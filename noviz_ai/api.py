@@ -80,12 +80,15 @@ CAPABILITIES = ["native_aggregate", "aggregate_all_groups", "primary_rows", "doc
 # "tasks_admin": the user is a Noviz AI admin (may edit Noviz AI Settings), so
 # the chat offers them the background task tools. Sent only for an admin.
 TASKS_ADMIN_CAPABILITY = "tasks_admin"
+# "prepared_report": a report ERPNext prepares in the background is opened by the chat by
+# itself when it is ready (prepared_reports.py). Sent only by a chat page that does so (can_wait).
+PREPARED_REPORT_CAPABILITY = "prepared_report"
 
 
-def capabilities_for(user=None):
-	"""The call kinds this app runs, and whether this user is a Noviz AI admin."""
+def capabilities_for(user=None, can_wait=False):
+	"""The call kinds this app runs, whether this user is a Noviz AI admin, and whether the chat page waits for a long report."""
 	admin = frappe.has_permission("Noviz AI Settings", "write", user=user or frappe.session.user)
-	return CAPABILITIES + ([TASKS_ADMIN_CAPABILITY] if admin else [])
+	return CAPABILITIES + ([TASKS_ADMIN_CAPABILITY] if admin else []) + ([PREPARED_REPORT_CAPABILITY] if can_wait else [])
 
 def _settings():
 	# 2026-08-21: the standalone "Enabled" checkbox was removed - a real
@@ -308,7 +311,9 @@ def _execute_call_spec_safely(call_spec):
 	except Exception as e:
 		_undo_call()
 		frappe.log_error(title="Noviz AI: unexpected error executing a call spec", message=frappe.get_traceback())
-		return {"error": f"Something unexpected went wrong on the ERPNext side ({type(e).__name__}) — this has been logged for the administrator."}
+		# ERPNext's own message goes with it, so the answer can say what happened and offer another way.
+		message = frappe.utils.strip_html(str(e))[:300]
+		return {"error": f"ERPNext could not do that ({type(e).__name__}){': ' + message if message else ''}. It is logged for the administrator."}
 
 
 CALL_SAVEPOINT = "noviz_ai_call"
@@ -327,7 +332,7 @@ def _paused_turn_key(turn_id):
 	return f"noviz_ai:paused_turn:{frappe.session.user}:{turn_id}"
 
 
-def _drive_fetch_continue_loop(result, base_url, headers, session, round_trips=0, can_pause=False):
+def _drive_fetch_continue_loop(result, base_url, headers, session, round_trips=0, can_pause=False, report_turn=None):
 	"""Shared by send_message, next_page, scan_image and continue_turn: keep
 	executing whatever generic call the relay asks for, using this site's
 	own already-authenticated session (dispatcher.py), until it finalizes.
@@ -338,6 +343,11 @@ def _drive_fetch_continue_loop(result, base_url, headers, session, round_trips=0
 	carries the count across those requests, so MAX_ROUND_TRIPS still bounds
 	the whole turn. Only a chat page that sent can_continue pauses: a page
 	still cached from an earlier version gets the whole turn in one request.
+
+	A report ERPNext has not marked as long is run in a request of its own
+	("report": True, then continue_turn with report_turn set): when it takes
+	long after all, the page moves it to ERPNext's background (continue_turn's
+	`background`) and this run's result is left aside.
 	"""
 	deadline = time.monotonic() + WORK_SECONDS_PER_REQUEST
 	fetched_here = 0
@@ -346,41 +356,90 @@ def _drive_fetch_continue_loop(result, base_url, headers, session, round_trips=0
 			frappe.throw(f"Noviz AI: this turn needed more than {MAX_ROUND_TRIPS} data fetches — stopping rather than looping forever.")
 		# Every request runs at least one fetch, so a turn always moves on.
 		if can_pause and fetched_here and time.monotonic() >= deadline:
-			frappe.cache().set_value(
-				_paused_turn_key(result["turnId"]),
-				{"result": result, "round_trips": round_trips},
-				expires_in_sec=PAUSED_TURN_TTL_SECONDS,
-			)
+			_pause(result, round_trips)
 			return {"status": "working", "turnId": result["turnId"]}
+		call_spec = result["request"]
+		if can_pause and not report_turn and _may_take_long(call_spec):
+			_pause(result, round_trips)
+			return {"status": "working", "turnId": result["turnId"], "report": True}
 		round_trips += 1
 		fetched_here += 1
 
-		call_spec = result["request"]
 		# The ONLY place this app ever touches real ERPNext data — see
 		# dispatcher.py's own doc comment. See _execute_call_spec_safely's
 		# own doc comment for why real ERPNext errors are caught here
 		# rather than left to crash the whole request.
 		data = _execute_call_spec_safely(call_spec)
+		if report_turn:
+			# Moved to the background meanwhile: that request answers the question.
+			if not _take_paused(report_turn):
+				return {"status": "superseded"}
+			report_turn = None
 
 		result = _post(f"{base_url}/v1/agent/turn/continue", {"turnId": result["turnId"], "result": data}, headers, session)
 
 	return result
 
 
-@frappe.whitelist()
-def continue_turn(turn_id: str):
-	"""The next stretch of a turn that returned {"status": "working"}."""
+def _pause(result, round_trips):
+	frappe.cache().set_value(
+		_paused_turn_key(result["turnId"]), {"result": result, "round_trips": round_trips}, expires_in_sec=PAUSED_TURN_TTL_SECONDS
+	)
+
+
+def _take_paused(turn_id):
+	"""The paused turn, removed as it is taken: a turn continues once."""
 	key = _paused_turn_key(turn_id)
-	state = frappe.cache().get_value(key)
+	# expires: read from the cache itself; another request may have taken the turn meanwhile.
+	state = frappe.cache().get_value(key, expires=True)
+	if state:
+		frappe.cache().delete_value(key)
+	return state
+
+
+def _may_take_long(call_spec):
+	"""A report the chat can wait for, which ERPNext would run here and now (it has not marked it as long)."""
+	if call_spec.get("kind") != "run_report" or not call_spec.get("prepare") or call_spec.get("background"):
+		return False
+	from noviz_ai import prepared_reports
+
+	return not prepared_reports.in_background(call_spec.get("reportName"))
+
+
+@frappe.whitelist()
+def prepared_reports_status(names: str):
+	"""Which of the reports the chat waits for are done: {name: "preparing" | "done"}, the user's own only."""
+	import json
+
+	from noviz_ai import prepared_reports
+
+	asked = json.loads(names)
+	return prepared_reports.statuses([n for n in asked if isinstance(n, str)][:20] if isinstance(asked, list) else [])
+
+
+@frappe.whitelist()
+def continue_turn(turn_id: str, background=None):
+	"""The next stretch of a turn that returned {"status": "working"}.
+	`background`: the turn's report is taking long; ERPNext prepares it in the
+	background instead. {"status": "running"} when that report has just finished."""
+	state = frappe.cache().get_value(_paused_turn_key(turn_id), expires=True) if not background else _take_paused(turn_id)
 	if not state:
+		if background:
+			return {"status": "running"}
 		frappe.throw("This answer took too long to continue. Please ask again.")
-	frappe.cache().delete_value(key)
+	report_turn = None
+	if background:
+		state["result"]["request"]["background"] = True
+	elif _may_take_long(state["result"]["request"]):
+		report_turn = turn_id
+	else:
+		_take_paused(turn_id)
 
 	settings = _settings()
 	base_url = settings.relay_base_url.rstrip("/")
 	headers = _relay_headers(settings)
 	with _relay_session() as session:
-		return _drive_fetch_continue_loop(state["result"], base_url, headers, session, state["round_trips"], can_pause=True)
+		return _drive_fetch_continue_loop(state["result"], base_url, headers, session, state["round_trips"], can_pause=True, report_turn=report_turn)
 
 
 def _user_companies():
@@ -434,7 +493,7 @@ def chat_menu():
 
 
 @frappe.whitelist()
-def send_message(prompt: str, previous_turn_id: str = None, can_continue=None, company: str = None):
+def send_message(prompt: str, previous_turn_id: str = None, can_continue=None, company: str = None, can_wait=None):
 	"""The one real entry point real users hit from the chat page for a
 	typed message. See _drive_fetch_continue_loop's own doc comment for
 	what happens after the first request.
@@ -471,7 +530,7 @@ def send_message(prompt: str, previous_turn_id: str = None, can_continue=None, c
 				# never widens or narrows that.
 				"frappe_user": frappe.session.user,
 				"frappe_roles": frappe.get_roles(frappe.session.user),
-				"capabilities": capabilities_for(),
+				"capabilities": capabilities_for(can_wait=bool(can_wait)),
 				# The company selected in the chat (see _working_company): the
 				# relay makes every call of this question for it.
 				"company_name": _working_company(company),
@@ -483,7 +542,7 @@ def send_message(prompt: str, previous_turn_id: str = None, can_continue=None, c
 
 
 @frappe.whitelist()
-def next_page(tool: str, args: str, can_continue=None, company: str = None):
+def next_page(tool: str, args: str, can_continue=None, company: str = None, can_wait=None):
 	"""Real, explicit product ask (2026-08-22): "u generate next page
 	urself too... now it needs to send llm, remove that" — a "Show me
 	more"/"Download complete PDF" button click already carries the EXACT
@@ -514,7 +573,7 @@ def next_page(tool: str, args: str, can_continue=None, company: str = None):
 				"args": json.loads(args) if args else {},
 				"frappe_user": frappe.session.user,
 				"frappe_roles": frappe.get_roles(frappe.session.user),
-				"capabilities": capabilities_for(),
+				"capabilities": capabilities_for(can_wait=bool(can_wait)),
 				# The next page is of the company the chat is in, as its first page was.
 				"company_name": _working_company(company),
 			},
@@ -646,7 +705,7 @@ def generate_report_pdf(spec: str):
 		report_name = parsed.get("reportName")
 		if not report_name:
 			frappe.throw("A report name is required.")
-		rows, report_columns = run_named_report(report_name, parsed.get("reportFilters"))
+		rows, report_columns = run_named_report(report_name, parsed.get("reportFilters"), parsed.get("prepared"))
 		if report_columns:
 			# ERPNext's own column defs (real labels, Currency fieldtype,
 			# real widths) — render the PDF the way the report looks in

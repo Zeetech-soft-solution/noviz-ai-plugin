@@ -21,7 +21,7 @@ class _Cache:
 	def set_value(self, key, value, expires_in_sec=None):
 		self.store[key] = value
 
-	def get_value(self, key):
+	def get_value(self, key, expires=False):
 		return self.store.get(key)
 
 	def delete_value(self, key):
