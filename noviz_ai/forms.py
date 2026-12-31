@@ -330,6 +330,22 @@ def dated_today(doc):
 		doc.posting_date = frappe.utils.today()
 
 
+def filled_from_template(doc, given):
+	"""A new entry with a Journal Entry Template and no lines yet gets the template's, as ERPNext's own screen fills them
+	(journal_entry.js, from_template); it has no server method for it. Values given for the entry stay."""
+	df = doc.meta.get_field("from_template")
+	if not df or df.options != "Journal Entry Template" or not doc.get("from_template") or any(row.get("account") for row in doc.get("accounts") or []):
+		return
+	template = frappe.get_doc("Journal Entry Template", doc.from_template)
+	template.check_permission("read")
+	for field in ("company", "voucher_type", "naming_series", "is_opening", "multi_currency"):
+		if field not in (given or {}) and not _no_value(template.get(field)):
+			doc.set(field, template.get(field))
+	doc.set("accounts", [])
+	for line in template.accounts:
+		doc.append("accounts", {"account": line.account})
+
+
 def _on_made(doc, meta, values, removed):
 	"""A record made from an earlier document: each given line (the user's or the AI's) goes on top of the converted
 	line at its place, so what the form never shows (the line's link back to the earlier document) stays; a line
@@ -392,6 +408,8 @@ def form_definition(spec):
 	given = {key: {f for row in rows if isinstance(row, dict) for f in _fields_of(row)} for key, rows in (entered or {}).items() if isinstance(rows, list)}
 	values = _on_made(doc, meta, entered, removed) if (source and not name) else entered
 	_apply(doc, meta, values, removed)
+	if not name:
+		filled_from_template(doc, values)
 	# The marked lines are shown (still marked), but ERPNext fills and totals the others.
 	lines = _take_out(doc, meta, removed)
 	if doc.docstatus == 0:
@@ -502,6 +520,7 @@ def _save_form(spec):
 		else:
 			doc = frappe.new_doc(doctype)
 		_apply(doc, meta, values, removed)
+		filled_from_template(doc, values)
 		_take_out(doc, meta, removed)
 		one_date_type(doc)
 		via_noviz_ai(doc).insert()
