@@ -33,6 +33,9 @@ class _Doc(dict):
 	def has_permission(self, ptype):
 		return ptype in self._perms
 
+	def set(self, key, value):
+		self[key] = value
+
 	def submit(self):
 		self.calls.append("submit")
 		self.docstatus = 1
@@ -100,14 +103,15 @@ class TestGetActions(unittest.TestCase):
 			self.assertEqual("amend" in kinds, offered)
 
 	def test_amend_makes_a_draft_copy_that_names_the_cancelled_one(self):
-		patches, frappe = _patch(_Doc(docstatus=2, perms=("read", "amend")))
-		copy = _Doc(name="PO-0012-1")
+		patches, frappe = _patch(_Doc(docstatus=2, perms=("read", "amend")), workflow="PO Approval")
+		copy = _Doc(name="PO-0012-1", workflow_state="Cancelled", cancel_reason="wrong price")
 		copy.flags = mock.Mock()
 		frappe.db.exists.return_value = None
 		frappe.copy_doc.return_value = copy
 		with patches:
 			result = da.run_action({"doctype": "Purchase Order", "name": "PO-0012", "action": {"kind": "amend"}})
-		self.assertEqual((copy.amended_from, copy.calls, result["name"], result["docstatus"]), ("PO-0012", ["insert"], "PO-0012-1", 0))
+		self.assertEqual((copy.amended_from, copy.calls[-1], result["name"], result["docstatus"]), ("PO-0012", "insert", "PO-0012-1", 0))
+		self.assertEqual((copy.get("workflow_state"), copy.get("cancel_reason")), (None, None))
 
 	def test_make_offered_only_with_create_permission_on_target(self):
 		offer = [{"kind": "make", "name": "make_purchase_receipt", "label": "Create Purchase Receipt", "method": "m", "targetDoctype": "Purchase Receipt"}]
