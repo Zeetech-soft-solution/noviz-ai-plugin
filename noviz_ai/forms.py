@@ -85,6 +85,11 @@ def _field(df, doc, levels, value):
 		field["read_only"] = True
 	if df.depends_on:
 		field["depends_on"] = df.depends_on
+	# ERPNext checks these two in its own screen only, never on save: the form shows them the same way.
+	if df.mandatory_depends_on and not df.reqd:
+		field["required_when"] = df.mandatory_depends_on
+	if df.read_only_depends_on and not field.get("read_only"):
+		field["read_only_when"] = df.read_only_depends_on
 	field["value"] = value
 	return field
 
@@ -242,7 +247,11 @@ def _made_from(source, target):
 	(its declared Create-menu action), run only when whitelisted, as the user, who must be able to read the earlier one."""
 	doctype = _required(source, "doctype", "from")
 	name = _required(source, "name", "from")
-	frappe.get_doc(doctype, name).check_permission("read")
+	earlier = frappe.get_doc(doctype, name)
+	earlier.check_permission("read")
+	if source.get("version") and str(earlier.modified) != str(source["version"]):
+		# What was entered belongs to the earlier document's lines as they were: never put on other lines.
+		frappe.throw(f"{name} was changed by {earlier.modified_by} since it was shown. Refresh to take over its lines as they are now.")
 	doc = _made_by(_whitelisted(source.get("method"), doctype), doctype, name)
 	if isinstance(doc, dict):
 		doc = frappe.get_doc(doc)
@@ -293,6 +302,14 @@ def form_definition(spec):
 	name = spec.get("name")
 	meta = frappe.get_meta(doctype)
 	lines_now, version, removed = {}, None, []
+	entered, source, moved = spec.get("values"), spec.get("from"), False
+	if source and not name:
+		now = str(frappe.db.get_value(source.get("doctype"), source.get("name"), "modified"))
+		moved = bool(source.get("version")) and str(source["version"]) != now
+		source = {**source, "version": now}
+		if moved:
+			# The earlier document was changed meanwhile: its lines as they are now, not what was entered on the old ones.
+			entered = {k: v for k, v in (entered or {}).items() if not isinstance(v, list)}
 	if name:
 		doc = frappe.get_doc(doctype, name)
 		doc.check_permission("write")
@@ -305,7 +322,7 @@ def form_definition(spec):
 		saved = {}
 		if spec.get("from"):
 			# Made from the earlier document: its company is the earlier document's.
-			doc = _made_from(spec["from"], doctype)
+			doc = _made_from(source, doctype)
 		else:
 			doc = frappe.new_doc(doctype)
 			dated_today(doc)
@@ -314,8 +331,8 @@ def form_definition(spec):
 				for df in meta.fields:
 					if df.fieldtype == "Link" and df.options == "Company":
 						doc.set(df.fieldname, spec["company"])
-	given = {key: {f for row in rows if isinstance(row, dict) for f in _fields_of(row)} for key, rows in (spec.get("values") or {}).items() if isinstance(rows, list)}
-	values = _on_made(doc, meta, spec.get("values"), removed) if (spec.get("from") and not name) else spec.get("values")
+	given = {key: {f for row in rows if isinstance(row, dict) for f in _fields_of(row)} for key, rows in (entered or {}).items() if isinstance(rows, list)}
+	values = _on_made(doc, meta, entered, removed) if (source and not name) else entered
 	_apply(doc, meta, values, removed)
 	# The marked lines are shown (still marked), but ERPNext fills and totals the others.
 	lines = _take_out(doc, meta, removed)
@@ -347,6 +364,10 @@ def form_definition(spec):
 	sections = [s for s in sections if s["columns"]]
 
 	definition = {"doctype": doctype, "docstatus": doc.docstatus, "sections": sections, "doc": _condition_values(doc, meta)}
+	if source and not name:
+		definition["from_version"] = source["version"]
+		if moved:
+			definition["source_changed"] = source["name"]
 	if not name:
 		from noviz_ai.record_fields import first_steps, saves_as
 

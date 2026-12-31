@@ -32,7 +32,7 @@ from frappe.model import table_fields
 from frappe.model.workflow import apply_workflow
 
 from noviz_ai import forms
-from noviz_ai.document_actions import get_actions
+from noviz_ai.document_actions import get_actions, in_background
 
 LOG = "Noviz AI Change"
 MAX_ROWS = 500
@@ -180,7 +180,8 @@ def _started(spec, row):
 			raise frappe.PermissionError(f"You do not have permission to create {doctype}.")
 		removed = []
 		if row.get("from"):
-			doc = forms._made_from(row["from"], doctype)
+			# With the version of the earlier document that was checked: the lines are its lines as the user saw them.
+			doc = forms._made_from({**row["from"], "version": row.get("version")}, doctype)
 			values = forms._on_made(doc, meta, values, removed)
 		else:
 			doc = frappe.new_doc(doctype)
@@ -229,6 +230,9 @@ def _checked(spec, row):
 		empty = _missing(doc)
 		if empty:
 			answer["empty"] = empty
+		if action == "create" and row.get("from"):
+			answer["version"] = str(frappe.db.get_value(row["from"]["doctype"], row["from"]["name"], "modified"))
+			answer["made_from"] = row["from"]["name"]
 		if action == "update":
 			answer.update({"name": doc.name, "version": row.get("version") or str(doc.modified)})
 			# An edited list that comes back holds every row: those that change nothing are not a change.
@@ -317,7 +321,7 @@ def _saves_as(doctype):
 
 
 def _logged(key):
-	entry = frappe.db.get_value(LOG, key, ["name", "owner", "status", "document_name", "message", "result"], as_dict=True)
+	entry = frappe.db.get_value(LOG, key, ["name", "owner", "status", "action", "document_type", "document_name", "message", "result"], as_dict=True)
 	if entry and entry.owner != frappe.session.user:
 		raise frappe.PermissionError("This change belongs to another user.")
 	return entry
@@ -367,6 +371,8 @@ def _equal(doc, fieldname, value):
 
 def _finish(log, doc, before, values, kept=None):
 	result = _json_safe({"docstatus": doc.docstatus, "doc_status": doc.get("status"), "version": str(doc.modified), **({"kept": kept} if kept else {})})
+	if in_background(doc, log.action):
+		result["queued"] = True
 	log.db_set({"document_name": doc.name, "before": frappe.as_json(before) if before is not None else None, "given": frappe.as_json(values or {}), "result": frappe.as_json(result)}, update_modified=False)
 	return result
 
@@ -393,6 +399,32 @@ def saved_once(spec):
 	doc = frappe.get_doc(spec["doctype"], entry.document_name)
 	doc.check_permission("read")
 	return {**doc.as_dict(), "_already": True}
+
+
+def step_once(spec, run):
+	"""One step of a document's flow (make, submit, cancel, a workflow step) with its key: logged in the same transaction,
+	and run once. Sent again it answers with the document as it is now. ERPNext's refusal is raised as always, and leaves no entry."""
+	entry = _logged(spec["key"])
+	if not entry:
+		step = spec.get("action") or {}
+		action = "create" if step.get("kind") == "make" else step.get("kind")
+		try:
+			log = _log({"doctype": spec["doctype"], "set": spec["key"]}, {"key": spec["key"], "name": spec["name"], "step": step.get("action")}, action, status=DONE)
+		except frappe.DuplicateEntryError:
+			# The same step, sent a second time while the first was still running: it is done now.
+			frappe.db.rollback()
+			frappe.clear_messages()
+			entry = _logged(spec["key"])
+			if not entry:
+				raise
+		else:
+			result = run(spec)
+			version = str(frappe.db.get_value(result["doctype"], result["name"], "modified"))
+			log.db_set({"document_type": result["doctype"], "document_name": result["name"], "result": frappe.as_json({"docstatus": result.get("docstatus"), "version": version})}, update_modified=False)
+			return result
+	doc = frappe.get_doc(entry.document_type, entry.document_name)
+	doc.check_permission("read")
+	return {"ok": True, "doctype": doc.doctype, "name": doc.name, "docstatus": doc.docstatus, "status": doc.get("status"), "_already": True, **({"queued": True} if in_background(doc, entry.action) else {})}
 
 
 def run_row(spec, row):

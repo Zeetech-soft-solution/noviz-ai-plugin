@@ -5,7 +5,11 @@ from frappe.model.document import Document
 
 
 class NovizAIChange(Document):
-	pass
+	@staticmethod
+	def clear_old_logs(days=365):
+		"""Called by Frappe's own daily log cleaning (Log Settings)."""
+		table = frappe.qb.DocType("Noviz AI Change")
+		frappe.db.delete(table, filters=(table.creation < frappe.utils.add_days(frappe.utils.now_datetime(), -int(days))))
 
 
 def on_doctype_update():

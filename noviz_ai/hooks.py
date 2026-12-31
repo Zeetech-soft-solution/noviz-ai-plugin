@@ -259,9 +259,10 @@ after_migrate = "noviz_ai.install.after_migrate"
 # Automatically update python controller files with type annotations for this app.
 # export_python_type_annotations = True
 
-# default_log_clearing_doctypes = {
-# 	"Logging DocType Name": 30  # days to retain logs
-# }
+# What Noviz AI changed is kept for a year; the site's admin can change it in Log Settings.
+default_log_clearing_doctypes = {
+	"Noviz AI Change": 365,
+}
 
 # Translation
 # ------------
