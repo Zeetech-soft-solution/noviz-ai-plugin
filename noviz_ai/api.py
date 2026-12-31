@@ -306,13 +306,13 @@ def _execute_call_spec_safely(call_spec):
 		return execute_call_spec(call_spec)
 	except frappe.PermissionError as e:
 		_undo_call()
-		return {"error": f"You don't have permission to do that in ERPNext: {e}"}
+		return {"error": f"You don't have permission to do that in ERPNext: {frappe.utils.strip_html(str(e))}"}
 	except frappe.DoesNotExistError as e:
 		_undo_call()
-		return {"error": f"That record doesn't exist in ERPNext (it may have been deleted or renamed): {e}"}
+		return {"error": f"That record doesn't exist in ERPNext (it may have been deleted or renamed): {frappe.utils.strip_html(str(e))}"}
 	except frappe.ValidationError as e:
 		_undo_call()
-		return {"error": f"ERPNext rejected that: {e}"}
+		return {"error": f"ERPNext rejected that: {frappe.utils.strip_html(str(e))}"}
 	except Exception as e:
 		_undo_call()
 		frappe.log_error(title="Noviz AI: unexpected error executing a call spec", message=frappe.get_traceback())

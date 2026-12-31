@@ -65,6 +65,16 @@ def _workflow_state(doc, workflow: str):
 	return doc.get(frappe.get_cached_value("Workflow", workflow, "workflow_state_field") or "workflow_state")
 
 
+def _can_amend(doc) -> bool:
+	"""As the Desk's own Amend button: a cancelled document, a user who may amend it, not amended before."""
+	return bool(
+		doc.docstatus == 2
+		and frappe.get_meta(doc.doctype).has_field("amended_from")
+		and doc.has_permission("amend")
+		and not frappe.db.exists(doc.doctype, {"amended_from": doc.name})
+	)
+
+
 def get_actions(spec: dict) -> dict:
 	doc = _read_doc(spec)
 	actions = []
@@ -81,6 +91,8 @@ def get_actions(spec: dict) -> dict:
 				actions.append({"kind": "submit"})
 			if doc.docstatus == 1 and doc.has_permission("cancel"):
 				actions.append({"kind": "cancel"})
+	if _can_amend(doc):
+		actions.append({"kind": "amend"})
 	for offer in spec.get("offer") or []:
 		kind = offer.get("kind")
 		# ERPNext's own condition for offering it (the Desk's Create menu),
@@ -177,6 +189,15 @@ def _run_action(spec: dict) -> dict:
 		doc.submit() if kind == "submit" else doc.cancel()
 		_with_comment(doc, spec)
 		return _result(doc, kind)
+
+	if kind == "amend":
+		# Frappe's Amend: a new draft copy that names the cancelled one; it gets the next amendment number on insert.
+		if not _can_amend(doc):
+			frappe.throw(f"{doc.name} cannot be amended: only a cancelled document can, once, by a user who may amend it.")
+		new_doc = frappe.copy_doc(doc)
+		new_doc.amended_from = doc.name
+		via_noviz_ai(new_doc).insert()
+		return _result(new_doc, kind)
 
 	if kind == "make":
 		# ERPNext's own mapper builds the next document; it is saved as a
