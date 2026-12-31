@@ -616,8 +616,17 @@ class NovizAIChat {
 		this.$sendBtn.prop('disabled', true);
 		const $placeholder = this.addMessage('assistant', __('Loading...'));
 		const stopThinking = this._startThinking($placeholder);
+		// Many records are changed a few seconds at a time: Stop ends after the part that is running, and the
+		// same click sent again says what was done and offers the rest (nothing runs twice).
+		const run = { stop: false };
+		if (payload.tool === 'changes.run') {
+			$(`<button type="button" class="btn btn-xs btn-default noviz-ai-stop" style="margin-left:8px">${__('Stop')}</button>`)
+				.on('click', (e) => { run.stop = true; $(e.currentTarget).prop('disabled', true).text(__('Stopping...')); })
+				.appendTo($placeholder);
+		}
 		return this._call('noviz_ai.api.next_page', { tool: payload.tool, args: JSON.stringify(payload.args || {}), can_continue: 1, can_wait: 1, company: this.company })
-			.then((message) => this._untilFinal(message))
+			.then((message) => this._untilFinal(message, run))
+			.then((message) => (message && message.stopped ? this._call('noviz_ai.api.next_page', { tool: payload.tool, args: JSON.stringify({ turnId: payload.args.turnId, token: payload.args.token }), can_continue: 1, company: this.company }).then((next) => this._untilFinal(next)) : message))
 			.then(
 				(message) => { stopThinking(); this._renderTurnResult($placeholder, message); },
 				() => { stopThinking(); $placeholder.remove(); }
@@ -857,10 +866,11 @@ class NovizAIChat {
 	/** A long turn runs in several short requests (api.py's
 	 *  WORK_SECONDS_PER_REQUEST): while the server answers "working", ask it
 	 *  to continue the same turn until the final answer arrives. */
-	_untilFinal(message) {
+	_untilFinal(message, run) {
 		if (message && message.status === 'working' && message.turnId) {
+			if (run && run.stop) return Promise.resolve({ stopped: true });
 			if (message.report) return this._runReport(message.turnId).then((next) => this._untilFinal(next));
-			return this._call('noviz_ai.api.continue_turn', { turn_id: message.turnId }).then((next) => this._untilFinal(next));
+			return this._call('noviz_ai.api.continue_turn', { turn_id: message.turnId }).then((next) => this._untilFinal(next, run));
 		}
 		return Promise.resolve(message);
 	}

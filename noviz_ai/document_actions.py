@@ -44,11 +44,15 @@ def _whitelisted(method: str, doctype: str):
 	return fn
 
 
-def _made_by(fn, doctype: str, name: str):
+def _made_by(fn, doctype: str, name: str, onto=None):
 	"""ERPNext's conversion of an earlier document, called with the names its own signature takes:
 	most take source_name; the payment from an invoice (get_payment_entry) takes the document type and
-	name (dt, dn)."""
+	name (dt, dn). onto: the document made so far from other earlier ones, which this one is added to."""
 	params = inspect.signature(inspect.unwrap(fn)).parameters
+	if onto is not None:
+		if "source_name" not in params or "target_doc" not in params:
+			frappe.throw(f"ERPNext makes this from one {doctype} at a time.")
+		return fn(source_name=name, target_doc=onto)
 	if "source_name" in params:
 		return fn(source_name=name)
 	if "dt" in params and "dn" in params:
@@ -128,6 +132,12 @@ def run_action(spec: dict) -> dict:
 	return with_next(spec, result)
 
 
+def via_noviz_ai(doc):
+	"""ERPNext's own version history of the document says "via Noviz AI" beside this save (Frappe's updater_reference)."""
+	doc.flags.updater_reference = {"doctype": "Noviz AI Settings", "docname": "Noviz AI Settings", "label": frappe._("via {0}").format("Noviz AI")}
+	return doc
+
+
 def in_background(doc, kind: str) -> bool:
 	"""ERPNext submits and cancels some documents in the background (a journal of more than 100 lines, a large stock
 	reconciliation, a DocType set to be queued): the step was accepted and is not done yet."""
@@ -156,13 +166,14 @@ def _run_action(spec: dict) -> dict:
 	values = action.get("values") or {}
 
 	if kind == "workflow":
-		doc = apply_workflow(doc, action.get("action"))
+		doc = apply_workflow(via_noviz_ai(doc), action.get("action"))
 		_with_comment(doc, spec)
 		return _result(doc, kind, workflow_state=_workflow_state(doc, get_workflow_name(doc.doctype)))
 
 	if kind in ("submit", "cancel"):
 		if get_workflow_name(doc.doctype):
 			frappe.throw(f"Noviz AI: {doc.doctype} follows a workflow; use its workflow actions instead of {kind}.")
+		via_noviz_ai(doc)
 		doc.submit() if kind == "submit" else doc.cancel()
 		_with_comment(doc, spec)
 		return _result(doc, kind)
@@ -175,7 +186,7 @@ def _run_action(spec: dict) -> dict:
 			new_doc = frappe.get_doc(new_doc)
 		if values:
 			new_doc.update(values)
-		new_doc.insert()
+		via_noviz_ai(new_doc).insert()
 		return _result(new_doc, kind)
 
 	if kind == "server":

@@ -27,7 +27,7 @@ import frappe
 from frappe.model import table_fields
 from frappe.utils import get_datetime, getdate
 
-from noviz_ai.document_actions import _made_by, _whitelisted
+from noviz_ai.document_actions import _made_by, _whitelisted, via_noviz_ai
 
 # Field types that hold no value of their own or cannot be typed in a chat.
 SKIP_TYPES = {"HTML", "Button", "Image", "Fold", "Heading", "Attach", "Attach Image", "Signature", "Geolocation", "Barcode", "HTML Editor", "Icon", "Color", "Rating", "Password", "Autocomplete", "Duration", "JSON", "Table MultiSelect"}
@@ -36,8 +36,14 @@ BREAKS = {"Section Break", "Tab Break"}
 NEVER_WRITTEN = {"name", "doctype", "docstatus", "owner", "creation", "modified", "modified_by", "idx", "parent", "parenttype", "parentfield"}
 # A row's own entries on the form, never a field: the values its line has now where the form shows others, and the user's mark to take it out.
 ROW_SAVED, ROW_REMOVE = "_saved", "_remove"
+# Between the versions of several earlier documents.
+VERSIONS = " | "
 # ERPNext's own fill-in, run on an unsaved document when its controller has it.
 FILL_METHODS = ("set_missing_values", "calculate_taxes_and_totals")
+# ERPNext's own checks of values its fields do not mark as required (a stock item's warehouse, an order's delivery
+# date), by its controllers' method names. They read only, and are run on a copy, so the form can say before the save
+# what ERPNext would refuse it for.
+ASK_METHODS = ("validate_delivery_date", "validate_schedule_date", "validate_warehouse")
 
 
 def _required(spec, key, kind):
@@ -103,21 +109,52 @@ def _same(a, b):
 	return str(a or "") == str(b or "")
 
 
-def _columns(shown, rows, given, writable):
+def still_asked(doc):
+	"""What ERPNext's own checks (ASK_METHODS) would refuse this unsaved draft for, in its own words."""
+	if doc.docstatus != 0 or not any(hasattr(doc, m) for m in ASK_METHODS):
+		return []
+	said = []
+	for method in ASK_METHODS:
+		if not hasattr(doc, method):
+			continue
+		copy = frappe.get_doc(doc.as_dict())
+		one_date_type(copy)
+		try:
+			getattr(copy, method)()
+		except frappe.ValidationError as e:
+			said.append(frappe.utils.strip_html(str(e)))
+		except Exception:
+			# A document too incomplete for the check itself: ERPNext says what is missing on save.
+			pass
+		frappe.clear_messages()
+	return list(dict.fromkeys(m for m in said if m))
+
+
+def _named_in(messages, shown):
+	"""The columns ERPNext's words name: by their label, else by the record type they link to ("Warehouse")."""
+	text = " ".join(messages).lower()
+	if not text:
+		return set()
+	by_label = {c.fieldname for c in shown if c.label and frappe._(c.label).lower() in text}
+	return by_label or {c.fieldname for c in shown if c.fieldtype == "Link" and c.options and frappe._(c.options).lower() in text}
+
+
+def _columns(shown, rows, given, writable, asked=()):
 	"""ERPNext's list-view columns (its required ones when it has none), each column the prepared values fill,
-	and each required one a started line still has no value in, in ERPNext's order."""
+	and each required one, or one its checks ask for, a started line still has no value in, in ERPNext's order."""
 	listed = {c.fieldname for c in shown if c.in_list_view} or {c.fieldname for c in shown if c.reqd}
 	started = [r for r in rows if any(r.get(f) for f in listed)]
-	needed = {c.fieldname for c in shown if writable and c.reqd and not c.read_only and any(_no_value(r.get(c.fieldname)) for r in started)}
+	named = _named_in(asked, shown)
+	needed = {c.fieldname for c in shown if writable and (c.reqd or c.fieldname in named) and not c.read_only and any(_no_value(r.get(c.fieldname)) for r in started)}
 	return [c for c in shown if c.fieldname in listed or c.fieldname in given or c.fieldname in needed]
 
 
-def _table(df, doc, levels, rows, given=(), before=None, removed=()):
+def _table(df, doc, levels, rows, given=(), before=None, removed=(), asked=()):
 	"""rows: the table's lines, the marked ones included. given: the columns the prepared values fill. before: each line as the record has it now."""
 	child = frappe.get_meta(df.options)
 	shown = [c for c in child.fields if not c.hidden and c.fieldtype not in SKIP_TYPES and c.fieldtype not in BREAKS and c.fieldtype != "Column Break" and c.fieldtype not in table_fields]
 	parent_read_only = _read_only(df, doc, levels)
-	columns = _columns(shown, rows, given, not parent_read_only)
+	columns = _columns(shown, rows, given, not parent_read_only, asked)
 
 	def shown_row(row):
 		values = {c.fieldname: row.get(c.fieldname) for c in columns}
@@ -242,17 +279,34 @@ def _fill(doc):
 			frappe.clear_messages()
 
 
+def source_names(source):
+	"""The earlier documents a new record is made from: one ("name"), or several put together ("names")."""
+	names = source.get("names")
+	return list(dict.fromkeys(str(n) for n in names)) if isinstance(names, list) and names else [source.get("name")]
+
+
+def source_version(source):
+	"""Their versions as one text: a change of any of them is a change."""
+	return VERSIONS.join(str(frappe.db.get_value(source.get("doctype"), n, "modified")) for n in source_names(source))
+
+
 def _made_from(source, target):
 	"""The new record as ERPNext's own conversion makes it from the earlier document: the method the relay names
 	(its declared Create-menu action), run only when whitelisted, as the user, who must be able to read the earlier one."""
 	doctype = _required(source, "doctype", "from")
-	name = _required(source, "name", "from")
-	earlier = frappe.get_doc(doctype, name)
-	earlier.check_permission("read")
-	if source.get("version") and str(earlier.modified) != str(source["version"]):
-		# What was entered belongs to the earlier document's lines as they were: never put on other lines.
-		frappe.throw(f"{name} was changed by {earlier.modified_by} since it was shown. Refresh to take over its lines as they are now.")
-	doc = _made_by(_whitelisted(source.get("method"), doctype), doctype, name)
+	_required(source, "name", "from")
+	names = source_names(source)
+	versions = str(source["version"]).split(VERSIONS) if source.get("version") else []
+	for i, name in enumerate(names):
+		earlier = frappe.get_doc(doctype, name)
+		earlier.check_permission("read")
+		if versions and str(earlier.modified) != (versions[i] if len(versions) == len(names) else ""):
+			# What was entered belongs to the earlier document's lines as they were: never put on other lines.
+			frappe.throw(f"{name} was changed by {earlier.modified_by} since it was shown. Refresh to take over its lines as they are now.")
+	doc = None
+	for name in names:
+		# Several: each is added to the document made so far, as Frappe's own map_docs does for "Get Items From".
+		doc = _made_by(_whitelisted(source.get("method"), doctype), doctype, name, doc)
 	if isinstance(doc, dict):
 		doc = frappe.get_doc(doc)
 	if doc.doctype != target:
@@ -304,7 +358,7 @@ def form_definition(spec):
 	lines_now, version, removed = {}, None, []
 	entered, source, moved = spec.get("values"), spec.get("from"), False
 	if source and not name:
-		now = str(frappe.db.get_value(source.get("doctype"), source.get("name"), "modified"))
+		now = source_version(source)
 		moved = bool(source.get("version")) and str(source["version"]) != now
 		source = {**source, "version": now}
 		if moved:
@@ -338,6 +392,7 @@ def form_definition(spec):
 	lines = _take_out(doc, meta, removed)
 	if doc.docstatus == 0:
 		_fill(doc)
+	asked = still_asked(doc)
 	levels = _writable_levels(doc)
 
 	sections, current = [], {"label": "", "columns": [[]]}
@@ -353,7 +408,7 @@ def form_definition(spec):
 			continue
 		if df.fieldtype in table_fields:
 			rows = lines[df.fieldname] if any(r is x for r in removed for x in lines[df.fieldname]) else (doc.get(df.fieldname) or [])
-			current["columns"][-1].append(_table(df, doc, levels, rows, given.get(df.fieldname) or (), lines_now.get(df.fieldname), removed))
+			current["columns"][-1].append(_table(df, doc, levels, rows, given.get(df.fieldname) or (), lines_now.get(df.fieldname), removed, asked))
 			continue
 		field = _field(df, doc, levels, doc.get(df.fieldname))
 		if name and df.fieldname in saved and str(saved[df.fieldname] or "") != str(field["value"] or ""):
@@ -364,10 +419,14 @@ def form_definition(spec):
 	sections = [s for s in sections if s["columns"]]
 
 	definition = {"doctype": doctype, "docstatus": doc.docstatus, "sections": sections, "doc": _condition_values(doc, meta)}
+	if asked:
+		definition["asks"] = asked
+	if may_submit(doc):
+		definition["may_submit"] = True
 	if source and not name:
 		definition["from_version"] = source["version"]
 		if moved:
-			definition["source_changed"] = source["name"]
+			definition["source_changed"] = ", ".join(source_names(source))
 	if not name:
 		from noviz_ai.record_fields import first_steps, saves_as
 
@@ -404,7 +463,25 @@ def save_form(spec):
 	else:
 		saved = _save_form(spec)[0].as_dict()
 		frappe.db.commit()  # nosemgrep: frappe-manual-commit
-	return with_next(spec, {**saved, "_saves": saves_as(spec["doctype"])})
+	# What the save gave: with "Save and submit", submitted, or accepted by ERPNext to submit in its own background.
+	gave = saves_as(spec["doctype"]) if not spec.get("submit") else "submitted" if saved.get("docstatus") == 1 else "submitting"
+	return with_next(spec, {**saved, "_saves": gave})
+
+
+def _submitted(doc, spec):
+	"""Submitted right after the save when the user pressed "Save and submit": in the same transaction, so what ERPNext
+	refuses to submit is not saved either and the form stays as it is. A workflow's document is never submitted here."""
+	if spec.get("submit"):
+		if not may_submit(doc):
+			frappe.throw(f"{doc.doctype} cannot be submitted here: save it, then follow its own steps.")
+		doc.submit()
+	return doc
+
+
+def may_submit(doc):
+	from frappe.model.workflow import get_workflow_name
+
+	return bool(doc.meta.is_submittable and doc.docstatus == 0 and not get_workflow_name(doc.doctype) and frappe.has_permission(doc.doctype, "submit", doc=None if doc.is_new() else doc))
 
 
 def _save_form(spec):
@@ -423,13 +500,13 @@ def _save_form(spec):
 		_apply(doc, meta, values, removed)
 		_take_out(doc, meta, removed)
 		one_date_type(doc)
-		doc.insert()
-		return doc, None
+		via_noviz_ai(doc).insert()
+		return _submitted(doc, spec), None
 	from noviz_ai.changes import _taken
 
 	doc = frappe.get_doc(doctype, name)
 	doc.check_permission("write")
 	before = _taken(doc, values)
 	apply_changes(doc, values, spec.get("version"))
-	doc.save()
-	return doc, before
+	via_noviz_ai(doc).save()
+	return _submitted(doc, spec), before

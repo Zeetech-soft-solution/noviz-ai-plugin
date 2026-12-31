@@ -80,7 +80,8 @@ PAUSED_TURN_TTL_SECONDS = 600
 # "email": the email agent's calls (mail/: setup, a document's recipients, send, read).
 # "batch": several reads in one round trip (dispatcher.py, call kind "batch"):
 # the deep agent's plan pulls and agents working side by side.
-CAPABILITIES = ["native_aggregate", "aggregate_all_groups", "primary_rows", "document_actions", "my_work", "grouped_rows", "document_activity", "document_comment", "document_attach", "batch", "email", "form", "record_fields", "changes", "my_requests", "step_comment"]
+# "from_many": one new record made from several earlier documents (forms.py, "names").
+CAPABILITIES = ["native_aggregate", "aggregate_all_groups", "primary_rows", "document_actions", "my_work", "grouped_rows", "document_activity", "document_comment", "document_attach", "batch", "email", "form", "record_fields", "changes", "my_requests", "step_comment", "from_many"]
 # "tasks_admin": the user is a Noviz AI admin (may edit Noviz AI Settings), so
 # the chat offers them the background task tools. Sent only for an admin.
 TASKS_ADMIN_CAPABILITY = "tasks_admin"
@@ -381,6 +382,10 @@ def _drive_fetch_continue_loop(result, base_url, headers, session, round_trips=0
 			report_turn = None
 
 		result = _post(f"{base_url}/v1/agent/turn/continue", {"turnId": result["turnId"], "result": data}, headers, session)
+		if can_pause and call_spec.get("kind") == "run_changes" and (result.get("request") or {}).get("kind") == "run_changes":
+			# Between two parts of a change to many records the page has its say: its Stop button ends the run here.
+			_pause(result, round_trips)
+			return {"status": "working", "turnId": result["turnId"]}
 
 	return result
 

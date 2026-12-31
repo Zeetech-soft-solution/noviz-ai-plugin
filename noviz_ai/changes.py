@@ -32,7 +32,7 @@ from frappe.model import table_fields
 from frappe.model.workflow import apply_workflow
 
 from noviz_ai import forms
-from noviz_ai.document_actions import get_actions, in_background
+from noviz_ai.document_actions import get_actions, in_background, via_noviz_ai
 
 LOG = "Noviz AI Change"
 MAX_ROWS = 500
@@ -230,9 +230,12 @@ def _checked(spec, row):
 		empty = _missing(doc)
 		if empty:
 			answer["empty"] = empty
+		asks = forms.still_asked(doc)
+		if asks:
+			answer["asks"] = asks
 		if action == "create" and row.get("from"):
-			answer["version"] = str(frappe.db.get_value(row["from"]["doctype"], row["from"]["name"], "modified"))
-			answer["made_from"] = row["from"]["name"]
+			answer["version"] = forms.source_version(row["from"])
+			answer["made_from"] = ", ".join(forms.source_names(row["from"]))
 		if action == "update":
 			answer.update({"name": doc.name, "version": row.get("version") or str(doc.modified)})
 			# An edited list that comes back holds every row: those that change nothing are not a change.
@@ -346,6 +349,7 @@ def _do(spec, row):
 	action = _action(spec, row)
 	if action in WRITES:
 		doc, before = _started(spec, row)
+		via_noviz_ai(doc)
 		doc.insert() if action == "create" else doc.save()
 		given = row.get("values") or {}
 		kept = {k: doc.get(k) for k, v in given.items() if doc.meta.get_field(k) and not isinstance(v, (list, dict)) and not _equal(doc, k, v)}
@@ -358,8 +362,9 @@ def _do(spec, row):
 		frappe.delete_doc(doc.doctype, doc.name)
 		return doc, before, {}
 	if action == "workflow":
-		doc = apply_workflow(doc, step)
+		doc = apply_workflow(via_noviz_ai(doc), step)
 	else:
+		via_noviz_ai(doc)
 		doc.submit() if action == "submit" else doc.cancel()
 	return doc, None, {}
 
