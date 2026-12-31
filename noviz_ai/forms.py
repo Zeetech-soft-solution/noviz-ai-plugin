@@ -4,7 +4,8 @@
 #
 # form_definition: the DocType's sections, columns and fields in its own order
 # (labels, types, Select choices, Link targets, required, read-only), its line
-# tables with their list-view columns, and the values: a record's own, or a new
+# tables with their list-view columns (and any column the prepared values fill
+# or ERPNext still needs a value in: nothing prepared is left unseen), and the values: a record's own, or a new
 # document's defaults (frappe.new_doc). The values the AI prepared go on top,
 # then ERPNext fills what follows from them the way its own form does
 # (set_missing_values: party details, prices, taxes; then the totals). Nothing
@@ -18,9 +19,13 @@
 # save_form: saves the values the user saved, as the user. A new record is
 # inserted as a draft. A record that exists gets its changed fields; a line
 # row with its id gets only its changed columns (the row's other fields stay),
-# a row with no id is added.
+# a row with no id is added; a row the user marked (ROW_REMOVE) is taken out.
+#
+# A record that exists carries its version (its "modified"): sent back with the
+# save, ERPNext's own check refuses it when somebody changed the record since.
 import frappe
 from frappe.model import table_fields
+from frappe.utils import get_datetime, getdate
 
 from noviz_ai.document_actions import _made_by, _whitelisted
 
@@ -29,6 +34,8 @@ SKIP_TYPES = {"HTML", "Button", "Image", "Fold", "Heading", "Attach", "Attach Im
 BREAKS = {"Section Break", "Tab Break"}
 # Never written from a form: the record's identity and state belong to ERPNext.
 NEVER_WRITTEN = {"name", "doctype", "docstatus", "owner", "creation", "modified", "modified_by", "idx", "parent", "parenttype", "parentfield"}
+# A row's own entries on the form, never a field: the values its line has now where the form shows others, and the user's mark to take it out.
+ROW_SAVED, ROW_REMOVE = "_saved", "_remove"
 # ERPNext's own fill-in, run on an unsaved document when its controller has it.
 FILL_METHODS = ("set_missing_values", "calculate_taxes_and_totals")
 
@@ -62,7 +69,7 @@ def _read_only(df, doc, levels):
 def _options(df):
 	if df.fieldtype == "Select":
 		return [o for o in (df.options or "").split("\n")]
-	if df.fieldtype == "Link":
+	if df.fieldtype in ("Link", "Dynamic Link"):
 		return df.options or None
 	return None
 
@@ -82,18 +89,52 @@ def _field(df, doc, levels, value):
 	return field
 
 
-def _table(df, doc, levels):
+def _no_value(value):
+	# As ERPNext's own mandatory check: 0 is a value.
+	return value is None or value == ""
+
+
+def _same(a, b):
+	return str(a or "") == str(b or "")
+
+
+def _columns(shown, rows, given, writable):
+	"""ERPNext's list-view columns (its required ones when it has none), each column the prepared values fill,
+	and each required one a started line still has no value in, in ERPNext's order."""
+	listed = {c.fieldname for c in shown if c.in_list_view} or {c.fieldname for c in shown if c.reqd}
+	started = [r for r in rows if any(r.get(f) for f in listed)]
+	needed = {c.fieldname for c in shown if writable and c.reqd and not c.read_only and any(_no_value(r.get(c.fieldname)) for r in started)}
+	return [c for c in shown if c.fieldname in listed or c.fieldname in given or c.fieldname in needed]
+
+
+def _table(df, doc, levels, rows, given=(), before=None, removed=()):
+	"""rows: the table's lines, the marked ones included. given: the columns the prepared values fill. before: each line as the record has it now."""
 	child = frappe.get_meta(df.options)
 	shown = [c for c in child.fields if not c.hidden and c.fieldtype not in SKIP_TYPES and c.fieldtype not in BREAKS and c.fieldtype != "Column Break" and c.fieldtype not in table_fields]
-	columns = [c for c in shown if c.in_list_view] or [c for c in shown if c.reqd]
 	parent_read_only = _read_only(df, doc, levels)
+	columns = _columns(shown, rows, given, not parent_read_only)
+
+	def shown_row(row):
+		values = {c.fieldname: row.get(c.fieldname) for c in columns}
+		if row.name:
+			values["name"] = row.name
+			now = (before or {}).get(row.name) or {}
+			changed = {f: now[f] for f in values if f in now and not _same(now[f], values[f])}
+			if changed:
+				values[ROW_SAVED] = changed
+		if any(row is r for r in removed):
+			values[ROW_REMOVE] = 1
+		return values
+
 	table = {
 		"fieldname": df.fieldname,
 		"label": df.label or df.fieldname,
 		"fieldtype": "Table",
 		"columns": [{**_field(c, doc, levels, None), **({"read_only": True} if parent_read_only or c.read_only else {})} for c in columns],
-		"rows": [{"name": row.name, **{c.fieldname: row.get(c.fieldname) for c in columns}} if row.name else {c.fieldname: row.get(c.fieldname) for c in columns} for row in (doc.get(df.fieldname) or [])],
+		"rows": [shown_row(row) for row in rows],
 	}
+	if not parent_read_only and doc.docstatus == 0:
+		table["removable"] = True
 	if df.depends_on:
 		table["depends_on"] = df.depends_on
 	for c in table["columns"]:
@@ -105,8 +146,29 @@ def _table(df, doc, levels):
 	return table
 
 
-def _apply(doc, meta, values):
-	"""Values on the document: other fields set; a line row with its id updates that row's given columns, a row with no id is added."""
+def _fields_of(row):
+	return {k: v for k, v in row.items() if k not in NEVER_WRITTEN and k not in (ROW_SAVED, ROW_REMOVE)}
+
+
+def _marked(row):
+	return row.get(ROW_REMOVE) in (1, "1", True)
+
+
+def _take_out(doc, meta, removed):
+	"""The marked lines leave the document (ERPNext deletes a line its document no longer has on save), the others are numbered again. Returns each table's lines as they were."""
+	lines = {df.fieldname: list(doc.get(df.fieldname) or []) for df in meta.fields if df.fieldtype in table_fields}
+	for table, rows in lines.items():
+		kept = [row for row in rows if not any(row is r for r in removed)]
+		if len(kept) == len(rows):
+			continue
+		doc.set(table, kept)
+		for i, row in enumerate(kept, 1):
+			row.idx = i
+	return lines
+
+
+def _apply(doc, meta, values, removed):
+	"""Values on the document: other fields set; a line row with its id updates that row's given columns, a row with no id is added. The marked rows are collected in removed."""
 	for key, value in (values or {}).items():
 		if key in NEVER_WRITTEN:
 			continue
@@ -119,13 +181,38 @@ def _apply(doc, meta, values):
 			for row in value if isinstance(value, list) else []:
 				if not isinstance(row, dict):
 					continue
-				fields = {k: v for k, v in row.items() if k not in NEVER_WRITTEN}
-				if rows.get(row.get("name")):
-					rows[row["name"]].update(fields)
+				fields = _fields_of(row)
+				line = rows.get(row.get("name"))
+				if line:
+					line.update(fields)
 				elif not row.get("name"):
-					_unset_missing(doc.append(key, fields), fields)
+					line = doc.append(key, fields)
+					_unset_missing(line, fields)
+				if line and _marked(row):
+					removed.append(line)
 		else:
 			doc.set(key, value)
+
+
+def one_date_type(doc):
+	"""The record's dates, its lines' too, as dates: values come as text, a record read or converted holds dates,
+	and ERPNext compares the two (an order's lines by their dates), which fails on a mix."""
+	for d in [doc, *doc.get_all_children()]:
+		for df in d.meta.fields:
+			value = d.get(df.fieldname)
+			if value and isinstance(value, str) and df.fieldtype in ("Date", "Datetime"):
+				d.set(df.fieldname, (getdate if df.fieldtype == "Date" else get_datetime)(value))
+
+
+def apply_changes(doc, values, version=None):
+	"""A change on a record that exists: the given fields and lines only. With the version the user saw,
+	ERPNext's own check_if_latest refuses the save when it was changed since."""
+	meta, removed = doc.meta, []
+	_apply(doc, meta, values, removed)
+	_take_out(doc, meta, removed)
+	one_date_type(doc)
+	if version:
+		doc.modified = version
 
 
 def _unset_missing(row, given):
@@ -165,13 +252,21 @@ def _made_from(source, target):
 	doc.name = None
 	for row in doc.get_all_children():
 		row.name = None
+	dated_today(doc)
 	return doc
 
 
-def _on_made(doc, meta, values):
+def dated_today(doc):
+	"""A new entry with no posting date gets today's, as ERPNext's own screen gives it (journal_entry.js); the user can change it."""
+	df = doc.meta.get_field("posting_date")
+	if df and df.reqd and not doc.get("posting_date"):
+		doc.posting_date = frappe.utils.today()
+
+
+def _on_made(doc, meta, values, removed):
 	"""A record made from an earlier document: each given line (the user's or the AI's) goes on top of the converted
 	line at its place, so what the form never shows (the line's link back to the earlier document) stays; a line
-	the form no longer has is left out. The other values are returned to be set as usual."""
+	the form no longer has is left out, a marked one is collected in removed (it still counts as a place). The other values are returned to be set as usual."""
 	rest = dict(values or {})
 	for df in meta.fields:
 		rows = rest.get(df.fieldname)
@@ -180,12 +275,14 @@ def _on_made(doc, meta, values):
 		converted = list(doc.get(df.fieldname) or [])
 		merged = []
 		for i, row in enumerate(r for r in rows if isinstance(r, dict)):
-			fields = {k: v for k, v in row.items() if k not in NEVER_WRITTEN}
+			fields = _fields_of(row)
 			if i < len(converted):
 				converted[i].update(fields)
 				merged.append(converted[i])
 			else:
 				merged.append(doc.append(df.fieldname, fields))
+			if _marked(row):
+				removed.append(merged[-1])
 		doc.set(df.fieldname, merged)
 		del rest[df.fieldname]
 	return rest
@@ -195,9 +292,12 @@ def form_definition(spec):
 	doctype = _required(spec, "doctype", "form_definition")
 	name = spec.get("name")
 	meta = frappe.get_meta(doctype)
+	lines_now, version, removed = {}, None, []
 	if name:
 		doc = frappe.get_doc(doctype, name)
 		doc.check_permission("write")
+		version = str(doc.modified)
+		lines_now = {df.fieldname: {row.name: row.as_dict() for row in (doc.get(df.fieldname) or [])} for df in meta.fields if df.fieldtype in table_fields}
 		saved = {df.fieldname: doc.get(df.fieldname) for df in meta.fields if df.fieldtype not in table_fields}
 	else:
 		if not frappe.has_permission(doctype, "create"):
@@ -208,13 +308,17 @@ def form_definition(spec):
 			doc = _made_from(spec["from"], doctype)
 		else:
 			doc = frappe.new_doc(doctype)
+			dated_today(doc)
 			# The company selected in the chat: a new record's company, unless the values name one.
 			if spec.get("company"):
 				for df in meta.fields:
 					if df.fieldtype == "Link" and df.options == "Company":
 						doc.set(df.fieldname, spec["company"])
-	values = _on_made(doc, meta, spec.get("values")) if (spec.get("from") and not name) else spec.get("values")
-	_apply(doc, meta, values)
+	given = {key: {f for row in rows if isinstance(row, dict) for f in _fields_of(row)} for key, rows in (spec.get("values") or {}).items() if isinstance(rows, list)}
+	values = _on_made(doc, meta, spec.get("values"), removed) if (spec.get("from") and not name) else spec.get("values")
+	_apply(doc, meta, values, removed)
+	# The marked lines are shown (still marked), but ERPNext fills and totals the others.
+	lines = _take_out(doc, meta, removed)
 	if doc.docstatus == 0:
 		_fill(doc)
 	levels = _writable_levels(doc)
@@ -231,7 +335,8 @@ def form_definition(spec):
 		if df.hidden or df.fieldtype in SKIP_TYPES:
 			continue
 		if df.fieldtype in table_fields:
-			current["columns"][-1].append(_table(df, doc, levels))
+			rows = lines[df.fieldname] if any(r is x for r in removed for x in lines[df.fieldname]) else (doc.get(df.fieldname) or [])
+			current["columns"][-1].append(_table(df, doc, levels, rows, given.get(df.fieldname) or (), lines_now.get(df.fieldname), removed))
 			continue
 		field = _field(df, doc, levels, doc.get(df.fieldname))
 		if name and df.fieldname in saved and str(saved[df.fieldname] or "") != str(field["value"] or ""):
@@ -242,9 +347,15 @@ def form_definition(spec):
 	sections = [s for s in sections if s["columns"]]
 
 	definition = {"doctype": doctype, "docstatus": doc.docstatus, "sections": sections, "doc": _condition_values(doc, meta)}
+	if not name:
+		from noviz_ai.record_fields import first_steps, saves_as
+
+		# Said on the form before the save: what it gives, and who decides on it next in the company's own workflow.
+		definition["saves"], definition["first_steps"] = saves_as(doctype), first_steps(doctype)
 	if name:
 		title = doc.get_title()
 		definition["name"] = name
+		definition["version"] = version
 		definition["title"] = f"{name} · {title}" if title and title != name else name
 	return definition
 
@@ -261,23 +372,43 @@ def _condition_values(doc, meta):
 
 
 def save_form(spec):
+	from noviz_ai.document_actions import with_next
+
+	from noviz_ai.record_fields import saves_as
+
+	if spec.get("key"):
+		from noviz_ai.changes import saved_once
+
+		saved = saved_once(spec)
+	else:
+		saved = _save_form(spec)[0].as_dict()
+		frappe.db.commit()  # nosemgrep: frappe-manual-commit
+	return with_next(spec, {**saved, "_saves": saves_as(spec["doctype"])})
+
+
+def _save_form(spec):
+	"""The form's record, saved and not yet committed, and its changed fields as they were (None for a new one)."""
 	doctype = _required(spec, "doctype", "save_form")
 	name = spec.get("name")
 	meta = frappe.get_meta(doctype)
 	values = {k: v for k, v in (spec.get("values") or {}).items() if k not in NEVER_WRITTEN}
+	removed = []
 	if not name:
 		if spec.get("from"):
 			doc = _made_from(spec["from"], doctype)
-			values = _on_made(doc, meta, values)
+			values = _on_made(doc, meta, values, removed)
 		else:
 			doc = frappe.new_doc(doctype)
-		_apply(doc, meta, values)
+		_apply(doc, meta, values, removed)
+		_take_out(doc, meta, removed)
+		one_date_type(doc)
 		doc.insert()
-		frappe.db.commit()  # nosemgrep: frappe-manual-commit
-		return doc.as_dict()
+		return doc, None
+	from noviz_ai.changes import _taken
+
 	doc = frappe.get_doc(doctype, name)
 	doc.check_permission("write")
-	_apply(doc, meta, values)
+	before = _taken(doc, values)
+	apply_changes(doc, values, spec.get("version"))
 	doc.save()
-	frappe.db.commit()  # nosemgrep: frappe-manual-commit
-	return doc.as_dict()
+	return doc, before

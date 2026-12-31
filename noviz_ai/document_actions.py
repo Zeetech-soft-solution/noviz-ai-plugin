@@ -98,18 +98,46 @@ def get_actions(spec: dict) -> dict:
 		"status": doc.get("status"),
 		"workflow": workflow,
 		"workflow_state": state,
+		"version": str(doc.modified),
 		"actions": actions,
 	}
 
 
+def with_next(spec: dict, result: dict) -> dict:
+	"""A saved or moved document's answer with its next steps ("_next", as get_actions gives them), when the relay
+	asked for them ("next"): one trip instead of two. The change is done and committed; next steps that cannot be read
+	are left out, never an error."""
+	asked = spec.get("next")
+	if isinstance(asked, dict) and result.get("name"):
+		try:
+			result["_next"] = get_actions({"doctype": result.get("doctype"), "name": result["name"], "offer": asked.get("offer")})
+		except Exception:
+			frappe.clear_messages()
+	return result
+
+
 def run_action(spec: dict) -> dict:
+	return with_next(spec, _run_action(spec))
+
+
+def _with_comment(doc, spec):
+	"""What the user wrote with the step (why it is approved or rejected), kept on the document in the same save."""
+	said = str(spec.get("comment") or "").strip()[:2000]
+	if said:
+		doc.add_comment("Comment", frappe.utils.escape_html(said))
+
+
+def _run_action(spec: dict) -> dict:
 	doc = _read_doc(spec)
+	if spec.get("version") and str(doc.modified) != str(spec["version"]):
+		frappe.throw(f"{doc.name} was changed by {frappe.utils.get_fullname(doc.modified_by)} since it was shown to you. Open it again before you decide.")
 	action = spec.get("action") or {}
 	kind = action.get("kind")
 	values = action.get("values") or {}
 
 	if kind == "workflow":
 		doc = apply_workflow(doc, action.get("action"))
+		_with_comment(doc, spec)
 		frappe.db.commit()  # nosemgrep: frappe-manual-commit
 		return {"ok": True, "doctype": doc.doctype, "name": doc.name, "docstatus": doc.docstatus, "workflow_state": _workflow_state(doc, get_workflow_name(doc.doctype)), "status": doc.get("status")}
 
@@ -117,6 +145,7 @@ def run_action(spec: dict) -> dict:
 		if get_workflow_name(doc.doctype):
 			frappe.throw(f"Noviz AI: {doc.doctype} follows a workflow; use its workflow actions instead of {kind}.")
 		doc.submit() if kind == "submit" else doc.cancel()
+		_with_comment(doc, spec)
 		frappe.db.commit()  # nosemgrep: frappe-manual-commit
 		return {"ok": True, "doctype": doc.doctype, "name": doc.name, "docstatus": doc.docstatus, "status": doc.get("status")}
 

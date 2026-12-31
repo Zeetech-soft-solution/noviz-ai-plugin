@@ -299,7 +299,7 @@ class NovizAIChat {
 						<button type="button" class="noviz-ai-menu-item noviz-ai-camera-btn" role="menuitem"><span class="noviz-ai-menu-icon">📷</span><span>${__('Scan with camera')}</span></button>
 					</div>
 					<button type="button" class="noviz-ai-plus" title="${__('More')}" aria-label="${__('More')}" aria-haspopup="menu" aria-expanded="false">+</button>
-					<input type="file" class="noviz-ai-file-input" accept="image/jpeg,image/png,image/webp,application/pdf" style="display:none" />
+					<input type="file" class="noviz-ai-file-input" accept="image/jpeg,image/png,image/webp,application/pdf,.xlsx,.xlsm,.xls,.csv,.tsv" style="display:none" />
 					<textarea rows="1" class="noviz-ai-chat-input"
 						placeholder="${__('Ask about your ERPNext data...')}"></textarea>
 					<button type="button" class="noviz-ai-chat-send" title="${__('Send')}" aria-label="${__('Send')}">↑</button>
@@ -340,9 +340,10 @@ class NovizAIChat {
 			e.target.value = '';
 			if (!file) return;
 			const isPdf = file.type === 'application/pdf' || /\.pdf$/i.test(file.name || '');
-			if (file.size > (isPdf ? MAX_PDF_BYTES : MAX_IMAGE_BYTES)) {
-				frappe.msgprint(isPdf
-					? __('That PDF is too large — please pick one under 5MB.')
+			const isTable = this._isTable(file);
+			if (file.size > (isPdf || isTable ? MAX_PDF_BYTES : MAX_IMAGE_BYTES)) {
+				frappe.msgprint(isPdf || isTable
+					? __('That file is too large — please pick one under 5MB.')
 					: __('That image is too large — please pick one under 2MB.'));
 				return;
 			}
@@ -436,6 +437,8 @@ class NovizAIChat {
 			if (form) payload = { ...payload, args: { ...(payload.args || {}), values: noviz_ai_form_values(form) } };
 			this.runQuery(payload);
 		});
+		// A form's link field (data-link, or data-link-from: the field that names the record type) offers ERPNext's own search, as this user.
+		this.$log.on('input focusin', '.nz-form input[data-link], .nz-form input[data-link-from]', (e) => noviz_ai_link_search(e.currentTarget));
 		// A row's own id, or a next_steps action button, inside the
 		// injected HTML is a real clickable prompt-sender — same
 		// data-action -> click delegation ResponseView.tsx wires for
@@ -694,6 +697,13 @@ class NovizAIChat {
 			} catch (e) {
 				return;
 			}
+			// The same rows as Excel, to work on and send back. Its link follows the choices made for the PDF.
+			if (spec && !$link.data('excel')) {
+				$link.data('excel', 1);
+				$('<a target="_blank" rel="noopener"></a>').addClass($link.attr('class') || '').text(__('Download Excel'))
+					.on('click', (e) => $(e.currentTarget).attr('href', $link.attr('href').replace('generate_report_pdf', 'generate_report_excel')))
+					.attr('href', $link.attr('href').replace('generate_report_pdf', 'generate_report_excel')).insertAfter($link);
+			}
 			// Only ERPNext's own reports; a PDF of the answer's own table keeps its plain button.
 			if (!spec || spec.source !== 'named_report') return;
 			const current = spec.orientation === 'Portrait' ? 'Portrait' : 'Landscape';
@@ -724,7 +734,7 @@ class NovizAIChat {
 		update();
 		const $row = $link.closest('.erp-agent-next-steps');
 		($row.length ? $row : $link).after($card);
-		$('<div class="noviz-ai-print-actions"></div>').append($link).appendTo($card);
+		$('<div class="noviz-ai-print-actions"></div>').append($link, $link.data('excel') ? $row.find('a[href*="generate_report_excel"]') : null).appendTo($card);
 	}
 
 	/** Shared by send() and sendImage() — the actual result rendering is
@@ -956,6 +966,11 @@ class NovizAIChat {
 			});
 	}
 
+	/** An Excel or CSV file: the relay reads its rows; nothing is changed before the user confirms. */
+	_isTable(file) {
+		return /\.(xlsx|xlsm|xls|csv|tsv)$/i.test((file && file.name) || '');
+	}
+
 	/** A short optional note travels alongside the image (e.g. "this is
 	 *  from our supplier X") — same real field agent.routes.ts's own
 	 *  /scan route has always accepted, ported here as a plain prompt
@@ -979,10 +994,10 @@ class NovizAIChat {
 	 *  incident left a real second stacked dialog in the page). */
 	promptForNoteAndSend(file) {
 		const d = new frappe.ui.Dialog({
-			title: __('Scan document'),
+			title: this._isTable(file) ? __('Send table file') : __('Scan document'),
 			static: true,
 			fields: [
-				{ fieldtype: 'Data', fieldname: 'note', label: __('Note (optional)'), description: __('Anything that helps, e.g. which supplier or customer this is from.') },
+				{ fieldtype: 'Data', fieldname: 'note', label: __('Note (optional)'), description: this._isTable(file) ? __('What to do with it, e.g. update the selling prices from this list.') : __('Anything that helps, e.g. which supplier or customer this is from.') },
 			],
 			primary_action_label: __('Send'),
 			primary_action: (values) => {
@@ -1073,9 +1088,10 @@ class NovizAIChat {
 		this.sending = true;
 		this.$sendBtn.prop('disabled', true);
 		const isPdf = file && (file.type === 'application/pdf' || /\.pdf$/i.test(file.name || ''));
-		const label = isPdf ? __('scanned PDF') : __('scanned image');
+		const isTable = this._isTable(file);
+		const label = isTable ? file.name : isPdf ? __('scanned PDF') : __('scanned image');
 		this.addMessage('user', note ? `[${label}] ${note}` : `[${label}]`);
-		const $thinking = this.addMessage('assistant', isPdf ? __('Reading the PDF...') : __('Reading the image...'));
+		const $thinking = this.addMessage('assistant', isTable ? __('Reading the file...') : isPdf ? __('Reading the PDF...') : __('Reading the image...'));
 		const stopThinking = this._startThinking($thinking);
 
 		const formData = new FormData();
@@ -1297,6 +1313,46 @@ class NovizAISupport {
 		else $('<p class="text-muted" style="margin:0"></p>').text(__('Not yet. Noviz support will add it here.')).appendTo($d);
 	}
 }
+
+/** The matches of a link field while the user types, from ERPNext's own link search (its rights and its order), in the browser's own list. */
+function noviz_ai_link_search(input) {
+	clearTimeout(input.novizSearch);
+	input.novizSearch = setTimeout(() => {
+		let doctype = input.dataset.link;
+		if (!doctype) {
+			// The field that names the type: in the same line, else in the form.
+			const parts = input.name.split('.');
+			parts[parts.length - 1] = input.dataset.linkFrom;
+			const type = input.form && input.form.elements[parts.join('.')];
+			doctype = type && type.value;
+		}
+		if (!doctype) return;
+		const text = input.value;
+		frappe.call({
+			method: 'frappe.desk.search.search_link',
+			args: { doctype, txt: text, page_length: 10 },
+			callback: (r) => {
+				if (input.value !== text || !input.isConnected) return;
+				const found = r.message || r.results || [];
+				let list = input.list;
+				if (!list) {
+					list = document.createElement('datalist');
+					list.id = `noviz-ai-link-${++noviz_ai_link_lists}`;
+					input.after(list);
+					input.setAttribute('list', list.id);
+					input.setAttribute('autocomplete', 'off');
+				}
+				list.replaceChildren(...found.map((f) => {
+					const option = document.createElement('option');
+					option.value = f.value;
+					option.label = [f.label, f.description].filter(Boolean).join(' · ').replace(/<[^>]+>/g, '');
+					return option;
+				}));
+			},
+		});
+	}, 200);
+}
+let noviz_ai_link_lists = 0;
 
 // A form's values (the relay's forms): each named input; a line table's cells
 // are named "<table>.<row>.<column>" and become that table's rows.

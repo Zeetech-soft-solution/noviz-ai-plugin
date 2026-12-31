@@ -134,9 +134,10 @@ def _approvals(limit: int, offset: int):
 		info = details.get(r.reference_doctype, {}).get(r.reference_name)
 		if info is None:
 			continue  # this user may not read the document itself
-		actions = []
+		actions, more = [], {}
 		try:
 			doc = frappe.get_doc(r.reference_doctype, r.reference_name)
+			more = {"version": cstr(doc.modified), "changed": _changed(doc), "comment": _last_comment(doc)}
 			# Each step once (a workflow may offer the same step to several roles).
 			seen = set()
 			for t in get_transitions(doc):
@@ -157,9 +158,64 @@ def _approvals(limit: int, offset: int):
 				"from": get_fullname(r.owner),
 				"date": cstr(r.creation),
 				"actions": actions,
+				**more,
 			}
 		)
 	return total, out
+
+
+def _changed(doc) -> list:
+	"""What the last change of a document that waits altered, before and after, from ERPNext's own version history (kept
+	where the document type tracks changes). Only fields this user may see."""
+	kept = frappe.get_all("Version", filters={"ref_doctype": doc.doctype, "docname": doc.name}, fields=["data"], order_by="creation desc", limit=5)
+	levels = set(doc.meta.get_permlevel_access("read"))
+	for version in kept:
+		data = frappe.parse_json(version.data) or {}
+		# The changed lines first: they are what somebody edited; the totals follow from them.
+		changes = [(doc.meta.get_field(table), idx, values) for table, idx, _name, values in data.get("row_changed") or []]
+		out = []
+		for table, idx, values in [*changes, (None, None, data.get("changed") or [])]:
+			meta = frappe.get_meta(table.options) if table else doc.meta
+			for field, was, now in values:
+				df = meta.get_field(field)
+				if not df or df.hidden or field == _state_field(doc.doctype) or df.fieldtype in SKIP_FIELDTYPES or (df.permlevel or 0) not in levels:
+					continue
+				# Frappe's own pair: base_total is total again, in the company's currency.
+				if field.startswith("base_") and meta.has_field(field[5:]):
+					continue
+				out.append({"label": f"{_(table.label)} {idx + 1}: {_(df.label)}" if table else _(df.label), "was": _text(was, 60), "now": _text(now, 60)})
+		if out:
+			return out[:MAX_DETAILS]
+	return []
+
+
+def _last_comment(doc) -> dict | None:
+	said = frappe.get_all("Comment", filters={"reference_doctype": doc.doctype, "reference_name": doc.name, "comment_type": "Comment"}, fields=["content", "owner"], order_by="creation desc", limit=1)
+	return {"text": _text(said[0].content, 200), "by": get_fullname(said[0].owner)} if said else None
+
+
+def _requests(limit: int, offset: int):
+	"""The user's own documents that wait for somebody else: in an undecided state of their workflow whose next steps
+	belong to roles this user does not have. With the state and those roles."""
+	user, mine = frappe.session.user, set(frappe.get_roles())
+	found = []
+	for name in frappe.get_all("Workflow", filters={"is_active": 1}, pluck="name"):
+		workflow = frappe.get_cached_doc("Workflow", name)
+		doctype, waits = workflow.document_type, {}
+		for state in _undecided_states(doctype):
+			steps = [t for t in workflow.transitions if t.state == state]
+			if steps and not any(t.allowed in mine for t in steps):
+				waits[state] = list(dict.fromkeys(t.allowed for t in steps))
+		if not waits or not frappe.has_permission(doctype, "read"):
+			continue
+		field = _state_field(doctype)
+		for d in frappe.get_list(doctype, filters={"owner": user, "docstatus": 0, field: ["in", list(waits)]}, fields=["name", field, "modified"], order_by="modified desc", page_length=MAX_SCAN):
+			found.append({"doctype": doctype, "name": d.name, "state": d.get(field), "waiting_for": waits[d.get(field)], "since": cstr(d.modified)})
+	found.sort(key=lambda r: r["since"], reverse=True)
+	rows = found[offset : offset + limit]
+	for r in rows:
+		r["title"] = (_details(r["doctype"], [r["name"]]).get(r["name"]) or {}).get("title")
+	return len(found), rows
 
 
 def _todos(limit: int, offset: int):
@@ -224,11 +280,17 @@ def get_my_work(spec: dict) -> dict:
 	approvals_total, approvals = _approvals(_limit(spec, "approvals"), int(offset.get("approvals") or 0))
 	todos_total, todos = _todos(_limit(spec, "todos"), int(offset.get("todos") or 0))
 	notes_total, notes = _notifications(_limit(spec, "notifications"), int(offset.get("notifications") or 0))
+	# An older relay does not ask for them.
+	asked = {}
+	if "requests" in spec:
+		requests_total, asked["requests"] = _requests(_limit(spec, "requests"), int(offset.get("requests") or 0))
 	return {
+		**asked,
 		"counts": {
 			"approvals": approvals_total,
 			"todos": todos_total,
 			"notifications": notes_total,
+			**({"requests": requests_total} if asked else {}),
 		},
 		"approvals": approvals,
 		"todos": todos,
