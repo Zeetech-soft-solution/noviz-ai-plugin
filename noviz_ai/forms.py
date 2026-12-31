@@ -30,7 +30,7 @@ from frappe.utils import get_datetime, getdate
 from noviz_ai.document_actions import _made_by, _whitelisted, via_noviz_ai
 
 # Field types that hold no value of their own or cannot be typed in a chat.
-SKIP_TYPES = {"HTML", "Button", "Image", "Fold", "Heading", "Attach", "Attach Image", "Signature", "Geolocation", "Barcode", "HTML Editor", "Icon", "Color", "Rating", "Password", "Autocomplete", "Duration", "JSON", "Table MultiSelect"}
+SKIP_TYPES = {"HTML", "Button", "Image", "Fold", "Heading", "Attach", "Attach Image", "Signature", "Geolocation", "Barcode", "HTML Editor", "Icon", "Color", "Rating", "Password", "Autocomplete", "Duration", "JSON"}
 BREAKS = {"Section Break", "Tab Break"}
 # Never written from a form: the record's identity and state belong to ERPNext.
 NEVER_WRITTEN = {"name", "doctype", "docstatus", "owner", "creation", "modified", "modified_by", "idx", "parent", "parenttype", "parentfield"}
@@ -154,7 +154,11 @@ def _table(df, doc, levels, rows, given=(), before=None, removed=(), asked=()):
 	child = frappe.get_meta(df.options)
 	shown = [c for c in child.fields if not c.hidden and c.fieldtype not in SKIP_TYPES and c.fieldtype not in BREAKS and c.fieldtype != "Column Break" and c.fieldtype not in table_fields]
 	parent_read_only = _read_only(df, doc, levels)
-	columns = _columns(shown, rows, given, not parent_read_only, asked)
+	if df.fieldtype == "Table MultiSelect":
+		# Several records picked in one field: Frappe keeps each in a line, in its first Link field.
+		columns = [c for c in child.fields if c.fieldtype == "Link"][:1]
+	else:
+		columns = _columns(shown, rows, given, not parent_read_only, asked)
 
 	def shown_row(row):
 		values = {c.fieldname: row.get(c.fieldname) for c in columns}
