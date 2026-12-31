@@ -46,6 +46,21 @@ FILL_METHODS = ("set_missing_values", "calculate_taxes_and_totals")
 ASK_METHODS = ("validate_delivery_date", "validate_schedule_date", "validate_warehouse")
 
 
+# A value on the document that ERPNext's own screen also puts in every line (its form scripts: sales_order.js and
+# purchase_order.js dates, transaction.js autofill_warehouse, stock_entry.js): field -> [(line table, line field)].
+# On save ERPNext reads the lines (an order's delivery date is its lines' latest), so without them the change is lost.
+PASSED_TO_LINES = {
+	"delivery_date": [("items", "delivery_date")],
+	"schedule_date": [("items", "schedule_date")],
+	"set_warehouse": [("items", "warehouse"), ("packed_items", "warehouse")],
+	"set_target_warehouse": [("items", "target_warehouse"), ("packed_items", "target_warehouse")],
+	"set_from_warehouse": [("items", "from_warehouse")],
+	"set_reserve_warehouse": [("supplied_items", "reserve_warehouse")],
+	"from_warehouse": [("items", "s_warehouse")],
+	"to_warehouse": [("items", "t_warehouse")],
+}
+
+
 def _required(spec, key, kind):
 	value = spec.get(key)
 	if not value:
@@ -213,6 +228,57 @@ def _take_out(doc, meta, removed):
 	return lines
 
 
+def line_fields(meta, fieldname):
+	"""The line tables and fields of this document that a value of its own goes to as well."""
+	found = []
+	for table, column in PASSED_TO_LINES.get(fieldname, ()):
+		df = meta.get_field(table)
+		if df and df.fieldtype in table_fields and frappe.get_meta(df.options).has_field(column):
+			found.append((table, column))
+	return found
+
+
+def with_lines(doc, values):
+	"""The values of a change on a record that exists, with those its lines follow written on each line too: the
+	change is then shown, saved, logged and undone with its lines. A line's own given value stays; a value that is
+	the record's already is no change."""
+	values = dict(values or {})
+	for key in list(values):
+		value = values[key]
+		if value in (None, "") or isinstance(value, (list, dict)) or _same(doc.get(key), value):
+			continue
+		for table, column in line_fields(doc.meta, key):
+			if doc.docstatus == 1 and not frappe.get_meta(doc.meta.get_field(table).options).get_field(column).allow_on_submit:
+				continue
+			given = [dict(r) for r in values.get(table) or [] if isinstance(r, dict)]
+			by_name = {r["name"]: r for r in given if r.get("name")}
+			for line in doc.get(table) or []:
+				row = by_name.get(line.name)
+				if row is None:
+					if not _same(line.get(column), value):
+						given.append({"name": line.name, column: value})
+				elif column not in row and not _marked(row):
+					row[column] = value
+			for row in given:
+				if not row.get("name"):
+					row.setdefault(column, value)
+			if given:
+				values[table] = given
+	return values
+
+
+def _lines_of_new(doc, values):
+	"""The same for a new record, on its lines as they are now: those given, or made from the earlier document."""
+	for key, value in (values or {}).items():
+		if value in (None, "") or isinstance(value, (list, dict)):
+			continue
+		for table, column in line_fields(doc.meta, key):
+			given = [r for r in values.get(table) or [] if isinstance(r, dict)]
+			for i, line in enumerate(doc.get(table) or []):
+				if i >= len(given) or given[i].get(column) in (None, ""):
+					line.set(column, value)
+
+
 def _apply(doc, meta, values, removed):
 	"""Values on the document: other fields set; a line row with its id updates that row's given columns, a row with no id is added. The marked rows are collected in removed."""
 	for key, value in (values or {}).items():
@@ -371,12 +437,27 @@ def _on_made(doc, meta, values, removed):
 	return rest
 
 
+def refuse_unread(meta, values):
+	"""Values ERPNext has no field for, or a line table not given as lines: refused with their names, never left out without a word."""
+	from noviz_ai.changes import _unknown
+
+	unknown = _unknown(meta, values or {})
+	if unknown:
+		tables = [df.fieldname for df in meta.fields if df.fieldtype in table_fields and not df.hidden]
+		frappe.throw(f"{meta.name} has no field {', '.join(unknown)}." + (f" Its line tables: {', '.join(tables)}." if tables else ""))
+	for key, value in (values or {}).items():
+		df = meta.get_field(key)
+		if df and df.fieldtype in table_fields and not (isinstance(value, list) and all(isinstance(r, dict) for r in value)):
+			frappe.throw(f"{meta.name}: {key} takes a list of lines.")
+
+
 def form_definition(spec):
 	doctype = _required(spec, "doctype", "form_definition")
 	name = spec.get("name")
 	meta = frappe.get_meta(doctype)
 	lines_now, version, removed = {}, None, []
 	entered, source, moved = spec.get("values"), spec.get("from"), False
+	refuse_unread(meta, entered)
 	if source and not name:
 		now = source_version(source)
 		moved = bool(source.get("version")) and str(source["version"]) != now
@@ -387,6 +468,7 @@ def form_definition(spec):
 	if name:
 		doc = frappe.get_doc(doctype, name)
 		doc.check_permission("write")
+		entered = with_lines(doc, entered)
 		version = str(doc.modified)
 		lines_now = {df.fieldname: {row.name: row.as_dict() for row in (doc.get(df.fieldname) or [])} for df in meta.fields if df.fieldtype in table_fields}
 		saved = {df.fieldname: doc.get(df.fieldname) for df in meta.fields if df.fieldtype not in table_fields}
@@ -409,6 +491,7 @@ def form_definition(spec):
 	values = _on_made(doc, meta, entered, removed) if (source and not name) else entered
 	_apply(doc, meta, values, removed)
 	if not name:
+		_lines_of_new(doc, entered)
 		filled_from_template(doc, values)
 	# The marked lines are shown (still marked), but ERPNext fills and totals the others.
 	lines = _take_out(doc, meta, removed)
@@ -433,6 +516,9 @@ def form_definition(spec):
 			current["columns"][-1].append(_table(df, doc, levels, rows, given.get(df.fieldname) or (), lines_now.get(df.fieldname), removed, asked))
 			continue
 		field = _field(df, doc, levels, doc.get(df.fieldname))
+		passed = line_fields(meta, df.fieldname)
+		if passed:
+			field["passed_to"] = [{"table": t, "column": c} for t, c in passed]
 		if name and df.fieldname in saved and str(saved[df.fieldname] or "") != str(field["value"] or ""):
 			field["saved"] = saved[df.fieldname]
 		current["columns"][-1].append(field)
@@ -512,7 +598,7 @@ def _save_form(spec):
 	name = spec.get("name")
 	meta = frappe.get_meta(doctype)
 	values = {k: v for k, v in (spec.get("values") or {}).items() if k not in NEVER_WRITTEN}
-	removed = []
+	removed, given = [], values
 	if not name:
 		if spec.get("from"):
 			doc = _made_from(spec["from"], doctype)
@@ -520,6 +606,7 @@ def _save_form(spec):
 		else:
 			doc = frappe.new_doc(doctype)
 		_apply(doc, meta, values, removed)
+		_lines_of_new(doc, given)
 		filled_from_template(doc, values)
 		_take_out(doc, meta, removed)
 		one_date_type(doc)
@@ -529,6 +616,7 @@ def _save_form(spec):
 
 	doc = frappe.get_doc(doctype, name)
 	doc.check_permission("write")
+	values = spec["values"] = with_lines(doc, values)
 	before = _taken(doc, values)
 	apply_changes(doc, values, spec.get("version"))
 	via_noviz_ai(doc).save()

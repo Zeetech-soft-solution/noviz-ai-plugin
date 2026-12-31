@@ -190,6 +190,7 @@ def _started(spec, row):
 				if df.fieldtype == "Link" and df.options == "Company" and not values.get(df.fieldname):
 					doc.set(df.fieldname, spec["company"])
 		forms._apply(doc, meta, values, removed)
+		forms._lines_of_new(doc, row["values"])
 		forms._take_out(doc, meta, removed)
 		forms.one_date_type(doc)
 		return doc, None
@@ -197,6 +198,7 @@ def _started(spec, row):
 	refused = _not_allowed(doc, values)
 	if refused:
 		raise Refused(f"{', '.join(refused)} cannot be changed on {doc.name}.")
+	values = row["values"] = forms.with_lines(doc, values)
 	before = _taken(doc, values)
 	forms.apply_changes(doc, values, row.get("version"))
 	return doc, before
