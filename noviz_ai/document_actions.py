@@ -117,7 +117,27 @@ def with_next(spec: dict, result: dict) -> dict:
 
 
 def run_action(spec: dict) -> dict:
-	return with_next(spec, _run_action(spec))
+	if spec.get("key") and (spec.get("action") or {}).get("kind") != "server":
+		# Sent with its key: run once, however often it is sent (the connection broke, the button was pressed twice).
+		from noviz_ai.changes import step_once
+
+		result = step_once(spec, _run_action)
+	else:
+		result = _run_action(spec)
+	frappe.db.commit()  # nosemgrep: frappe-manual-commit
+	return with_next(spec, result)
+
+
+def in_background(doc, kind: str) -> bool:
+	"""ERPNext submits and cancels some documents in the background (a journal of more than 100 lines, a large stock
+	reconciliation, a DocType set to be queued): the step was accepted and is not done yet."""
+	if kind in ("submit", "cancel"):
+		return doc.docstatus != (1 if kind == "submit" else 2)
+	return kind == "workflow" and bool(getattr(doc, "is_locked", False))
+
+
+def _result(doc, kind: str, **more) -> dict:
+	return {"ok": True, "doctype": doc.doctype, "name": doc.name, "docstatus": doc.docstatus, "status": doc.get("status"), **more, **({"queued": True} if in_background(doc, kind) else {})}
 
 
 def _with_comment(doc, spec):
@@ -138,16 +158,14 @@ def _run_action(spec: dict) -> dict:
 	if kind == "workflow":
 		doc = apply_workflow(doc, action.get("action"))
 		_with_comment(doc, spec)
-		frappe.db.commit()  # nosemgrep: frappe-manual-commit
-		return {"ok": True, "doctype": doc.doctype, "name": doc.name, "docstatus": doc.docstatus, "workflow_state": _workflow_state(doc, get_workflow_name(doc.doctype)), "status": doc.get("status")}
+		return _result(doc, kind, workflow_state=_workflow_state(doc, get_workflow_name(doc.doctype)))
 
 	if kind in ("submit", "cancel"):
 		if get_workflow_name(doc.doctype):
 			frappe.throw(f"Noviz AI: {doc.doctype} follows a workflow; use its workflow actions instead of {kind}.")
 		doc.submit() if kind == "submit" else doc.cancel()
 		_with_comment(doc, spec)
-		frappe.db.commit()  # nosemgrep: frappe-manual-commit
-		return {"ok": True, "doctype": doc.doctype, "name": doc.name, "docstatus": doc.docstatus, "status": doc.get("status")}
+		return _result(doc, kind)
 
 	if kind == "make":
 		# ERPNext's own mapper builds the next document; it is saved as a
@@ -158,12 +176,10 @@ def _run_action(spec: dict) -> dict:
 		if values:
 			new_doc.update(values)
 		new_doc.insert()
-		frappe.db.commit()  # nosemgrep: frappe-manual-commit
-		return {"ok": True, "doctype": new_doc.doctype, "name": new_doc.name, "docstatus": new_doc.docstatus, "status": new_doc.get("status")}
+		return _result(new_doc, kind)
 
 	if kind == "server":
 		result = _whitelisted(action.get("method"), doc.doctype)(doctype=doc.doctype, name=doc.name, **values)
-		frappe.db.commit()  # nosemgrep: frappe-manual-commit
 		return {"ok": True, "doctype": doc.doctype, "name": doc.name, "result": result}
 
 	frappe.throw(f'Noviz AI: unknown document action kind "{kind}".')
