@@ -24,6 +24,8 @@ class _Doc(dict):
 		self.docstatus = docstatus
 		self._perms = set(perms)
 		self.calls = []
+		self.flags = mock.Mock()
+		self.modified = "2026-12-31 10:00:00"
 
 	def get(self, key, default=None):
 		return dict.get(self, key, default)
@@ -57,7 +59,7 @@ def _patch(doc, workflow=None, transitions=(), submittable=True, create_ok=True,
 	frappe.throw.side_effect = lambda msg, *a: (_ for _ in ()).throw(_Throw(msg))
 	frappe.PermissionError = PermissionError
 	frappe.get_cached_value.return_value = "workflow_state"
-	frappe.get_meta.return_value = mock.Mock(is_submittable=submittable, module="Buying")
+	frappe.get_meta.return_value = mock.Mock(is_submittable=submittable, module="Buying", has_field=lambda f: True)
 	frappe.get_installed_apps.return_value = list(apps)
 	frappe.has_permission.side_effect = lambda doctype, ptype: create_ok
 	frappe.get_attr.return_value = mapper
@@ -88,6 +90,24 @@ class TestGetActions(unittest.TestCase):
 		patcher, _ = _patch(_Doc(docstatus=0, perms=("read",)))
 		with patcher:
 			self.assertEqual(da.get_actions({"doctype": "Purchase Order", "name": "PO-0012"})["actions"], [])
+
+	def test_amend_offered_on_a_cancelled_document_once_to_a_user_who_may(self):
+		for docstatus, perms, amended, offered in ((2, ("read", "amend"), None, True), (2, ("read",), None, False), (2, ("read", "amend"), "PO-0012-1", False), (1, ("read", "amend"), None, False)):
+			patches, frappe = _patch(_Doc(docstatus=docstatus, perms=perms))
+			frappe.db.exists.return_value = amended
+			with patches:
+				kinds = [a["kind"] for a in da.get_actions({"doctype": "Purchase Order", "name": "PO-0012"})["actions"]]
+			self.assertEqual("amend" in kinds, offered)
+
+	def test_amend_makes_a_draft_copy_that_names_the_cancelled_one(self):
+		patches, frappe = _patch(_Doc(docstatus=2, perms=("read", "amend")))
+		copy = _Doc(name="PO-0012-1")
+		copy.flags = mock.Mock()
+		frappe.db.exists.return_value = None
+		frappe.copy_doc.return_value = copy
+		with patches:
+			result = da.run_action({"doctype": "Purchase Order", "name": "PO-0012", "action": {"kind": "amend"}})
+		self.assertEqual((copy.amended_from, copy.calls, result["name"], result["docstatus"]), ("PO-0012", ["insert"], "PO-0012-1", 0))
 
 	def test_make_offered_only_with_create_permission_on_target(self):
 		offer = [{"kind": "make", "name": "make_purchase_receipt", "label": "Create Purchase Receipt", "method": "m", "targetDoctype": "Purchase Receipt"}]
@@ -145,7 +165,7 @@ class TestRunAction(unittest.TestCase):
 
 	def test_make_runs_the_whitelisted_mapper_and_saves_a_draft(self):
 		new_doc = _Doc(doctype="Purchase Receipt", name="PR-0001")
-		mapper = mock.Mock(return_value=new_doc)
+		mapper = mock.create_autospec(lambda source_name, target_doc=None: None, return_value=new_doc)
 		patcher, frappe = _patch(_Doc(docstatus=1), mapper=mapper)
 		with patcher:
 			out = da.run_action({"doctype": "Purchase Order", "name": "PO-0012", "action": {"kind": "make", "method": "erpnext.x.make_purchase_receipt", "values": {"posting_date": "2026-10-28"}}})
@@ -156,7 +176,7 @@ class TestRunAction(unittest.TestCase):
 		frappe.get_attr.assert_called_once_with("erpnext.x.make_purchase_receipt")
 
 	def test_make_on_a_fork_takes_the_mapper_from_the_app_that_owns_the_doctype(self):
-		mapper = mock.Mock(return_value=_Doc(doctype="Purchase Receipt", name="PR-0001"))
+		mapper = mock.create_autospec(lambda source_name, target_doc=None: None, return_value=_Doc(doctype="Purchase Receipt", name="PR-0001"))
 		patcher, frappe = _patch(_Doc(docstatus=1), mapper=mapper, apps=("frappe", "erp_fork"), owner="erp_fork")
 		with patcher:
 			da.run_action({"doctype": "Purchase Order", "name": "PO-0012", "action": {"kind": "make", "method": "erpnext.x.make_purchase_receipt"}})
