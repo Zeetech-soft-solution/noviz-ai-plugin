@@ -71,6 +71,7 @@ def _can_amend(doc) -> bool:
 		doc.docstatus == 2
 		and frappe.get_meta(doc.doctype).has_field("amended_from")
 		and doc.has_permission("amend")
+		and frappe.has_permission(doc.doctype, "create")
 		and not frappe.db.exists(doc.doctype, {"amended_from": doc.name})
 	)
 
@@ -196,6 +197,11 @@ def _run_action(spec: dict) -> dict:
 			frappe.throw(f"{doc.name} cannot be amended: only a cancelled document can, once, by a user who may amend it.")
 		new_doc = frappe.copy_doc(doc)
 		new_doc.amended_from = doc.name
+		# As the Desk does: dated today, without the old reason, and at the first state of its approval workflow.
+		new_doc.update({"amendment_date": frappe.utils.today(), "cancel_reason": None})
+		workflow = get_workflow_name(doc.doctype)
+		if workflow:
+			new_doc.set(frappe.get_cached_value("Workflow", workflow, "workflow_state_field") or "workflow_state", None)
 		via_noviz_ai(new_doc).insert()
 		return _result(new_doc, kind)
 
