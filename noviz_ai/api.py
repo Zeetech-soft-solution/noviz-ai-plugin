@@ -62,6 +62,10 @@ PAUSED_TURN_TTL_SECONDS = 600
 # while its dispatcher still rejected the call, so the relay ignores it.
 # "primary_rows": that call also takes "rows", the primary's records as the
 # rows with each figure on the record it links to (aggregate.py _on_rows).
+# "record_fields": what a record type needs, what its save gives and who
+# approves (record_fields.py, call kind "record_fields").
+# "changes": one record or many checked, run after the user's yes, and put back
+# (changes.py, call kinds check_changes, run_changes, changes_status, undo_changes).
 # "document_actions": what can happen next to a document and running it
 # (document_actions.py, call kinds "get_actions" and "run_action").
 # "my_work": the user's approvals, to-dos and unread notifications with
@@ -76,7 +80,7 @@ PAUSED_TURN_TTL_SECONDS = 600
 # "email": the email agent's calls (mail/: setup, a document's recipients, send, read).
 # "batch": several reads in one round trip (dispatcher.py, call kind "batch"):
 # the deep agent's plan pulls and agents working side by side.
-CAPABILITIES = ["native_aggregate", "aggregate_all_groups", "primary_rows", "document_actions", "my_work", "grouped_rows", "document_activity", "document_comment", "document_attach", "batch", "email", "form"]
+CAPABILITIES = ["native_aggregate", "aggregate_all_groups", "primary_rows", "document_actions", "my_work", "grouped_rows", "document_activity", "document_comment", "document_attach", "batch", "email", "form", "record_fields", "changes", "my_requests", "step_comment"]
 # "tasks_admin": the user is a Noviz AI admin (may edit Noviz AI Settings), so
 # the chat offers them the background task tools. Sent only for an admin.
 TASKS_ADMIN_CAPABILITY = "tasks_admin"
@@ -610,7 +614,7 @@ def scan_image(note: str = None, previous_turn_id: str = None, can_continue=None
 	"""
 	upload = frappe.request.files.get("image") if frappe.request else None
 	if not upload:
-		frappe.throw("image is required (jpeg/png/webp, max 2MB)")
+		frappe.throw("A file is required (jpeg/png/webp, max 2MB; pdf, xlsx or csv, max 5MB)")
 
 	settings = _settings()
 	base_url = settings.relay_base_url.rstrip("/")
@@ -693,6 +697,35 @@ def generate_report_pdf(spec: str):
 	already have in dispatcher.py. An edited spec can only ever ask for
 	data this real person could already see some other way.
 	"""
+	parsed, title, columns, rows = _report_table(spec)
+
+	from noviz_ai.pdf_report import render_table_pdf
+
+	_send_file(title, "pdf", render_table_pdf(title, columns, rows, parsed.get("orientation")))
+
+
+@frappe.whitelist()
+def generate_report_excel(spec: str):
+	"""The same rows as an Excel file: numbers and dates as such, and for a list of records their ID first, so the
+	file can be edited and sent back to the chat as an update."""
+	parsed, title, columns, rows = _report_table(spec, with_id=True)
+
+	from noviz_ai.excel_report import render_table_xlsx
+
+	_send_file(title, "xlsx", render_table_xlsx(title, columns, rows))
+
+
+def _send_file(title: str, extension: str, content: bytes):
+	# Same real, standard Frappe "binary file download" response shape
+	# frappe.utils.print_format.download_pdf itself uses.
+	safe_title = "".join(c if c.isalnum() or c in "-_ " else "_" for c in title)[:60].strip() or "report"
+	frappe.local.response.filename = f"{safe_title}.{extension}"
+	frappe.local.response.filecontent = content
+	frappe.local.response.type = "download"
+
+
+def _report_table(spec: str, with_id: bool = False):
+	"""The spec's real rows, read as this user, with their columns: (spec, title, columns, rows)."""
 	import json
 
 	try:
@@ -704,7 +737,7 @@ def generate_report_pdf(spec: str):
 	title = parsed.get("title") or "Report"
 	columns = parsed.get("columns")
 
-	from noviz_ai.pdf_report import columns_from_rows, fetch_entity_rows, render_table_pdf, run_aggregate_query, run_named_report
+	from noviz_ai.pdf_report import columns_from_rows, fetch_entity_rows, run_aggregate_query, run_named_report
 
 	if source == "named_report":
 		report_name = parsed.get("reportName")
@@ -729,9 +762,14 @@ def generate_report_pdf(spec: str):
 		doctype = parsed.get("doctype")
 		if not doctype:
 			frappe.throw("A doctype is required.")
+		fields = parsed.get("fields")
+		if with_id and fields and "name" not in fields:
+			fields = ["name", *fields]
+		if with_id and columns and not any(c.get("key") == "name" for c in columns):
+			columns = [{"key": "name", "label": "ID"}, *columns]
 		rows = fetch_entity_rows(
 			doctype,
-			parsed.get("fields"),
+			fields,
 			parsed.get("filters"),
 			limit=parsed.get("limit"),
 			order_by=parsed.get("order_by"),
@@ -777,15 +815,7 @@ def generate_report_pdf(spec: str):
 	else:
 		frappe.throw('spec.source must be "named_report", "entity_query", or "aggregate_query"')
 
-	pdf_bytes = render_table_pdf(title, columns, rows, parsed.get("orientation"))
-
-	# Same real, standard Frappe "binary file download" response shape
-	# frappe.utils.print_format.download_pdf itself uses — nothing
-	# custom, no new dependency.
-	safe_title = "".join(c if c.isalnum() or c in "-_ " else "_" for c in title)[:60].strip() or "report"
-	frappe.local.response.filename = f"{safe_title}.pdf"
-	frappe.local.response.filecontent = pdf_bytes
-	frappe.local.response.type = "download"
+	return parsed, title, columns, rows
 
 
 # ---------------------------------------------------------------------------

@@ -10,10 +10,10 @@ import json
 
 import frappe
 
-SUPPORTED_KINDS = {"get_list", "get_doc", "create_doc", "update_doc", "reply_communication", "send_communication", "mark_notification_read", "run_report", "list_inbox_emails", "send_reply_email", "aggregate", "get_actions", "run_action", "my_work", "grouped_rows", "get_activity", "get_attachment", "add_comment", "attach_file", "batch", "email_setup", "email_rules", "email_recipients", "email_send", "email_list", "form_definition", "save_form"}
+SUPPORTED_KINDS = {"get_list", "get_doc", "create_doc", "update_doc", "reply_communication", "send_communication", "mark_notification_read", "run_report", "list_inbox_emails", "send_reply_email", "aggregate", "get_actions", "run_action", "my_work", "grouped_rows", "get_activity", "get_attachment", "add_comment", "attach_file", "batch", "email_setup", "email_rules", "email_recipients", "email_send", "email_list", "form_definition", "save_form", "record_fields", "check_changes", "run_changes", "changes_status", "undo_changes"}
 # batch (relay agents, decision 005): several reads in one round trip, each run
 # as the same user; every read gets its own result or its own error, in order.
-BATCHABLE_KINDS = {"get_list", "get_doc", "aggregate", "grouped_rows", "run_report", "get_actions", "get_activity", "list_inbox_emails", "email_setup", "email_rules", "email_recipients", "email_list", "form_definition"}
+BATCHABLE_KINDS = {"get_list", "get_doc", "aggregate", "grouped_rows", "run_report", "get_actions", "get_activity", "list_inbox_emails", "email_setup", "email_rules", "email_recipients", "email_list", "form_definition", "record_fields", "check_changes", "changes_status", "undo_changes"}
 MAX_BATCH = 10
 
 
@@ -89,6 +89,18 @@ def execute_call_spec(spec: dict):
 		from noviz_ai import forms
 
 		return _json_safe(getattr(forms, kind)(spec))
+
+	if kind in ("check_changes", "run_changes", "changes_status", "undo_changes"):
+		# One change set (changes.py): checked, run after the user's yes, its result, and the set that puts it back.
+		from noviz_ai import changes
+
+		return _json_safe(getattr(changes, kind)(spec))
+
+	if kind == "record_fields":
+		# What a record type needs, what its save gives, who approves (record_fields.py).
+		from noviz_ai import record_fields
+
+		return _json_safe(record_fields.record_fields(spec))
 
 	if kind == "my_work":
 		from noviz_ai import my_work
@@ -420,6 +432,9 @@ def execute_call_spec(spec: dict):
 	if not isinstance(values, dict):
 		frappe.throw(f'Noviz AI: a "{kind}" call spec requires "values" — cannot execute it.')
 
+	# What the save gives (a draft, or active at once), said by the ERP with its answer.
+	from noviz_ai.record_fields import saves_as
+
 	if kind == "create_doc":
 		doc = frappe.get_doc({"doctype": doctype, **values})
 		doc.insert()
@@ -430,7 +445,7 @@ def execute_call_spec(spec: dict):
 		# must never silently roll back a document the person was just
 		# told, or is about to be told, was created.
 		frappe.db.commit()  # nosemgrep: frappe-manual-commit
-		return _json_safe(doc.as_dict())
+		return _json_safe({**doc.as_dict(), "_saves": saves_as(doctype)})
 
 	# kind == "update_doc"
 	name = spec.get("name")
@@ -439,10 +454,16 @@ def execute_call_spec(spec: dict):
 	doc = frappe.get_doc(doctype, name)
 	if not doc.has_permission("write"):
 		frappe.throw(f'Noviz AI: you do not have permission to update this {doctype} record.', frappe.PermissionError)
-	doc.update(values)
+	# Never doc.update(values): it replaces a whole line table with the rows given,
+	# so a change of one line deleted the others (proven 2026-12-30). The same rule
+	# as the form: a row with its id is changed, one without is added, one is taken
+	# out only when marked.
+	from noviz_ai import forms
+
+	forms.apply_changes(doc, values, spec.get("version"))
 	doc.save()
 	# Same reasoning as create_doc above — the update already landed once
 	# save() returns; committing here keeps that fact independent of
 	# whatever the response-serialization step below does afterward.
 	frappe.db.commit()  # nosemgrep: frappe-manual-commit
-	return _json_safe(doc.as_dict())
+	return _json_safe({**doc.as_dict(), "_saves": saves_as(doctype)})
