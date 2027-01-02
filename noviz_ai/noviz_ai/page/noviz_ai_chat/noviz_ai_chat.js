@@ -24,7 +24,7 @@ if (!document.getElementById('noviz-ai-chat-style')) {
 		#page-noviz-ai-chat .container { max-width: 100%; }
 		#page-noviz-ai-chat .page-head, #page-noviz-ai-chat .page-title { display: none; }
 
-		.noviz-ai-main { display: flex; flex-direction: column; height: calc(100vh - 120px); width: 100%; }
+		.noviz-ai-main { display: flex; flex-direction: column; height: calc(100vh - 120px); width: 100%; box-sizing: border-box; padding: 12px var(--padding-md, 15px) 0; }
 		.noviz-ai-header {
 			display: flex; align-items: center; gap: 10px; padding-bottom: 10px;
 			border-bottom: 1px solid var(--border-color, #d1d8dd); margin-bottom: 10px;
@@ -545,6 +545,7 @@ class NovizAIChat {
 		const $email = $form.find('[name=email]').val(details.email || '');
 		const $button = $form.find('button');
 		const say = (text) => $form.find('.noviz-ai-free-error').text(text).prop('hidden', !text);
+		$form.on('input', () => say(''));
 		$form.on('submit', (e) => {
 			e.preventDefault();
 			if ($button.prop('disabled')) return;
