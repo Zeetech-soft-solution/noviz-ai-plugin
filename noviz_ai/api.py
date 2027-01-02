@@ -116,6 +116,11 @@ def _settings():
 # call is retried only when the connection fails before anything was sent,
 # so a /turn/continue is never sent twice.
 _relay_sessions = threading.local()
+# A connection left unused longer than this is not used again. A router or a
+# cloud network drops an idle connection without telling either side; the next
+# question then went into a dead line and waited the full timeout (seen on
+# Azure, 2 Jan 2027).
+RELAY_CONNECTION_IDLE_SECONDS = 30
 
 
 @contextmanager
@@ -125,8 +130,21 @@ def _relay_session():
 		from requests.adapters import HTTPAdapter
 		from urllib3.util.retry import Retry
 
+		class RelayAdapter(HTTPAdapter):
+			"""Opens a new connection when the kept one was idle too long."""
+
+			last_used = 0.0
+
+			def send(self, *args, **kwargs):
+				if time.monotonic() - self.last_used > RELAY_CONNECTION_IDLE_SECONDS:
+					self.poolmanager.clear()
+				try:
+					return super().send(*args, **kwargs)
+				finally:
+					self.last_used = time.monotonic()
+
 		session = requests.Session()
-		adapter = HTTPAdapter(max_retries=Retry(total=1, connect=1, read=0, redirect=0, status=0, other=0))
+		adapter = RelayAdapter(max_retries=Retry(total=1, connect=1, read=0, redirect=0, status=0, other=0))
 		session.mount("https://", adapter)
 		session.mount("http://", adapter)
 		_relay_sessions.session = session
