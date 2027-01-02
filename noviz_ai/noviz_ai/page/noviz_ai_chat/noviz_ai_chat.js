@@ -104,6 +104,13 @@ if (!document.getElementById('noviz-ai-chat-style')) {
 			max-width: 92%;
 		}
 		.noviz-ai-chat-msg-assistant p:last-child { margin-bottom: 0; }
+		.noviz-ai-free { max-width: 420px; display: flex; flex-direction: column; gap: 10px; white-space: normal; }
+		.noviz-ai-free p { margin: 0; }
+		.noviz-ai-free-title { font-size: 16px; font-weight: 600; }
+		.noviz-ai-free label { display: flex; flex-direction: column; gap: 4px; margin: 0; font-size: 12px; font-weight: 600; color: var(--text-muted, #5b6670); }
+		.noviz-ai-free .noviz-ai-free-terms { font-size: 12px; color: var(--text-muted, #5b6670); }
+		.noviz-ai-free .noviz-ai-free-error { font-size: 13px; color: var(--red-600, #a4262c); }
+		.noviz-ai-free-actions { display: flex; align-items: center; gap: 16px; }
 
 		/* Staged "thinking" indicator. The whole turn (relay reasoning +
 		   ERPNext fetches) runs server-side in one request, so we can't
@@ -506,15 +513,73 @@ class NovizAIChat {
 				this.$input.attr('placeholder', __('Noviz AI is not set up yet'));
 
 				const $setup = $('<div class="noviz-ai-chat-msg noviz-ai-chat-msg-assistant noviz-ai-setup-notice"></div>').appendTo(this.$log);
-				if (status.can_configure) {
-					$setup.html(
-						`<p>${__('Noviz AI is not configured yet. Add your Relay Base URL and API Key to get started.')}</p>` +
-						`<a class="btn btn-primary btn-sm" href="/app/noviz-ai-settings">${__('Configure Noviz AI Settings')}</a>`
-					);
+				if (status.free_month) {
+					this.freeMonthForm($setup, status.free_month);
 				} else {
-					$setup.text(__('Noviz AI is not set up yet. Ask your ERPNext administrator to configure it under Noviz AI Settings.'));
+					$setup.text(__('Noviz AI is not set up yet. Ask your ERPNext administrator to open this page and start the free month, or to enter a key in Noviz AI Settings.'));
 				}
 			},
+		});
+	}
+
+	/** The free month, asked for here by an administrator while the site has no
+	 *  key yet (noviz_ai/free_month.py): company and e-mail, one button, and the
+	 *  chat is ready. A site that already has a key from noviz.in enters it in
+	 *  Noviz AI Settings. */
+	freeMonthForm($box, details) {
+		const link = (href, text) => `<a href="${href}" target="_blank" rel="noopener">${text}</a>`;
+		$box.html(`<form class="noviz-ai-free" novalidate>
+			<div class="noviz-ai-free-title">${__('Start your free month')}</div>
+			<p>${__('Start your free month of Noviz AI for this ERPNext site. Your access key is created and saved automatically.')}</p>
+			<label>${__('Company')}<input class="form-control" name="company" type="text" maxlength="100" autocomplete="organization"></label>
+			<label>${__('Business e-mail')}<input class="form-control" name="email" type="email" maxlength="200" autocomplete="email"></label>
+			<p class="noviz-ai-free-terms">${__('By starting you accept the {0} and the {1}. Company, e-mail and site address are sent to Noviz AI.', [
+				link('https://noviz.in/terms.html', __('terms')), link('https://noviz.in/privacy.html', __('privacy policy')),
+			])}</p>
+			<p class="noviz-ai-free-error" role="alert" hidden></p>
+			<div class="noviz-ai-free-actions"><button type="submit" class="btn btn-primary btn-sm">${__('Start free month')}</button>
+			<a href="/app/noviz-ai-settings">${__('I have a key')}</a></div>
+		</form>`);
+		const $form = $box.find('form');
+		const $company = $form.find('[name=company]').val(details.company || '');
+		const $email = $form.find('[name=email]').val(details.email || '');
+		const $button = $form.find('button');
+		const say = (text) => $form.find('.noviz-ai-free-error').text(text).prop('hidden', !text);
+		$form.on('submit', (e) => {
+			e.preventDefault();
+			if ($button.prop('disabled')) return;
+			const company = $company.val().trim();
+			const email = $email.val().trim();
+			if (!company) return say(__('Enter your company name.')), $company.focus();
+			if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return say(__('Enter a valid e-mail address.')), $email.focus();
+			say('');
+			const busy = (on) => {
+				$form.find('input, button').prop('disabled', on);
+				$button.text(on ? __('Creating your access…') : __('Start free month'));
+			};
+			busy(true);
+			frappe.call({
+				method: 'noviz_ai.free_month.start',
+				args: { company, email, site_url: window.location.origin },
+				silent: true,
+				callback: (r) => {
+					$box.remove();
+					this.$input.prop('disabled', false).attr('placeholder', __('Ask about your ERPNext data...'));
+					this.$sendBtn.prop('disabled', false);
+					this.addMessage('assistant', __('Your free month is active until {0}. Ask your first question.', [frappe.datetime.str_to_user(r.message.free_until)]));
+					this.$input.focus();
+				},
+				error: (r) => {
+					busy(false);
+					let text = '';
+					try {
+						text = JSON.parse(JSON.parse(r._server_messages)[0]).message;
+					} catch (err) {
+						text = '';
+					}
+					say($('<div>').html(frappe.dom.remove_script_and_style(text)).text() || __('The free month could not be started. Please try again shortly.'));
+				},
+			});
 		});
 	}
 
