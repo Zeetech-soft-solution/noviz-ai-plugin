@@ -101,7 +101,7 @@ def _settings():
 	# toggle to forget to flip. This is the one real gate chat has to
 	# clear before it can run at all.
 	settings = frappe.get_single("Noviz AI Settings")
-	if not settings.relay_base_url or not settings.get_password("api_key"):
+	if not settings.relay_base_url or not settings.get_password("api_key", raise_exception=False):
 		frappe.throw(
 			"Noviz AI is not set up yet on this site. Ask your administrator to open Noviz AI and start the free month, "
 			"or to enter a key in Noviz AI Settings."
@@ -496,9 +496,13 @@ def companies():
 def chat_menu():
 	"""The chat's + menu items beyond Attach and Scan (Approvals, Mail, ...),
 	from the relay: each with its prompt where this site's ERP answers it, else
-	its empty answer ("No emails."). Empty when the relay cannot say."""
+	its empty answer ("No emails."). Empty when the relay cannot say, and on a
+	site without a key: a refusal here would open as an error over the free
+	month form."""
+	settings = frappe.get_single("Noviz AI Settings")
+	if not (settings.relay_base_url and settings.get_password("api_key", raise_exception=False)):
+		return []
 	try:
-		settings = _settings()
 		response = requests.get(
 			settings.relay_base_url.rstrip("/") + "/v1/agent/chat-menu", headers=_relay_headers(settings), timeout=15
 		)
