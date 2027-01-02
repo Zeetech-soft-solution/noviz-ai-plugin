@@ -108,6 +108,9 @@ if (!document.getElementById('noviz-ai-chat-style')) {
 		   table or dashboard they would show as empty lines. */
 		.noviz-ai-chat-msg-assistant { white-space: normal; }
 		.noviz-ai-chat-msg-assistant > p { white-space: pre-line; }
+		/* The form's own button, over the plain look of the other buttons of an answer. */
+		.noviz-ai-chat-msg-assistant button.erp-agent-next-step.nz-form-save:not(.erp-agent-row-id-link) { background: #1f7a5c; border-color: #1f7a5c; color: #fff; }
+		.noviz-ai-chat-msg-assistant button.erp-agent-next-step.nz-form-save:not(.erp-agent-row-id-link):hover { background: #18634a; }
 		.noviz-ai-free { max-width: 420px; display: flex; flex-direction: column; gap: 10px; white-space: normal; }
 		.noviz-ai-free p { margin: 0; }
 		.noviz-ai-free-title { font-size: 16px; font-weight: 600; }
