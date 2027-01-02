@@ -103,9 +103,8 @@ def _settings():
 	settings = frappe.get_single("Noviz AI Settings")
 	if not settings.relay_base_url or not settings.get_password("api_key"):
 		frappe.throw(
-			"We don't have a relay token configured yet for this site. Ask your administrator to "
-			'<a href="https://noviz.in/pricing.html" target="_blank" rel="noopener">get an AI Relay Token</a> '
-			"and enter it under Noviz AI Settings."
+			"Noviz AI is not set up yet on this site. Ask your administrator to open Noviz AI and start the free month, "
+			"or to enter a key in Noviz AI Settings."
 		)
 	return settings
 
@@ -230,14 +229,19 @@ def get_status():
 	"""
 	settings = frappe.get_single("Noviz AI Settings")
 	configured = bool(settings.relay_base_url and settings.get_password("api_key", raise_exception=False))
+	can_configure = frappe.has_permission("Noviz AI Settings", "write")
+	from noviz_ai.free_month import details
+
 	return {
 		"configured": configured,
+		# No key yet and an administrator: what the free month form starts with.
+		"free_month": details() if can_configure and not configured else None,
 		# Only a user who could actually fix the config (write access on
 		# the Settings doctype - System Manager by default, see that
 		# doctype's own permissions) gets a direct "configure it" link;
 		# everyone else gets a plain "ask your administrator" message,
 		# never a dead-end link they can't do anything with.
-		"can_configure": frappe.has_permission("Noviz AI Settings", "write"),
+		"can_configure": can_configure,
 	}
 
 
