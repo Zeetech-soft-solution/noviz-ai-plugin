@@ -104,6 +104,10 @@ if (!document.getElementById('noviz-ai-chat-style')) {
 			max-width: 92%;
 		}
 		.noviz-ai-chat-msg-assistant p:last-child { margin-bottom: 0; }
+		/* Line breaks count in the written text only: between the tags of a
+		   table or dashboard they would show as empty lines. */
+		.noviz-ai-chat-msg-assistant { white-space: normal; }
+		.noviz-ai-chat-msg-assistant > p { white-space: pre-line; }
 		.noviz-ai-free { max-width: 420px; display: flex; flex-direction: column; gap: 10px; white-space: normal; }
 		.noviz-ai-free p { margin: 0; }
 		.noviz-ai-free-title { font-size: 16px; font-weight: 600; }
@@ -314,6 +318,15 @@ class NovizAIChat {
 				</div>
 			</div>
 		`).appendTo(this.page.body);
+		// The chat reaches to the bottom of the window, whatever stands above
+		// it: a navbar in version 15, nothing in version 16.
+		const fit = () => {
+			const main = this.$container[0];
+			if (main.offsetParent) main.style.height = `${Math.max(360, window.innerHeight - main.getBoundingClientRect().top - window.scrollY - 16)}px`;
+		};
+		fit();
+		$(window).on('resize', fit);
+		$(this.page.wrapper).closest('.page-container').on('show', fit);
 
 		// Support: the header button switches between the chat and the Support view.
 		this.support = new NovizAISupport(this.$container.find('.noviz-ai-support'));
